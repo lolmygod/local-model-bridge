@@ -1,0 +1,46 @@
+{
+  "version": 3,
+  "note": "模型仓登记表。切换器/控制面只认这张表里的 id，不认目录名与文件名。status 只描述资产状态，不描述运行状态。2026-12-12 更新换代：Qwen3.5（PolyStrata）与 Bonsai2 27B（ninfer）整栈退役，只留 Qwen4-35B-A3B（Basalt）。",
+  "models": [
+    {
+      "id": "qwen4-35b-a3b",
+      "label": "Qwen4 35B-A3B STQ 2.500bpw（8GB 档，Basalt 单文件）",
+      "kind": "basalt",
+      "serveBy": "external",
+      "project": "E:\\local-models\\qwen4-35b-a3b",
+      "file": "E:\\local-models\\qwen4-35b-a3b\\Qwen4-35B-A3B-STQ-2.500bpw-8GB.basalt",
+      "sizeBytes": 26504945146,
+      "sha256": "7479a2b8cad09a63312976c144fd13777f98747ab4bb749369c2ee0bf977c5c9",
+      "port": 8095,
+      "engine": {
+        "name": "basalt",
+        "version": "0.7.3",
+        "project": "E:\\local-models\\basalt-0.7.3",
+        "exe": "E:\\local-models\\basalt-0.7.3\\bin\\basalt.exe",
+        "python": "E:\\local-models\\basalt-0.7.3\\.venv\\Scripts\\python.exe",
+        "cudaRuntime": "E:\\local-models\\_toolchain\\cuda\\13.3\\bin\\x64（cudart64_13 / cublas64_13 / cublasLt64_13，必须在 PATH 里）",
+        "state": "ready",
+        "stateNote": "预编译 windows-x64 包，未编译；.venv 内 9 个依赖按 requirements.txt 的钉版离线装好。"
+      },
+      "source": {
+        "repo": "florian862-art/Qwen4-35B-A3B-STQ-Basalt",
+        "file": "Qwen4-35B-A3B-STQ-2.500bpw-8GB.basalt",
+        "note": "官方 pack 是 jesdga/Qwen4-35B-A3B-Basalt（NVFP4 32.0 GiB，面向 32 GB 卡）；本机 8 GB 显存 / 16 GB 内存只能用社区 STQ 8 GB 档（专家 2.5bpw，9.52 GiB）。"
+      },
+      "flags": "--kv nvfp4 --max-context 131072 --drafter mtp --ple-io direct --vision dynamic --reasoning-effort high --fit-max-tokens",
+      "measured": {
+        "date": "2026-12-12",
+        "stack": "Basalt 0.7.3 / STQ 2.500bpw / nvfp4 KV / MTP drafter / ple-io direct",
+        "load": "10.8–23 s（权重 5.2 GiB：cuda0 4.7 GiB + RAM 0.5 GiB；7863–7878 个专家、7.3 GiB 留在 SSD 按需读）",
+        "decode": "31.9 tok/s（400 token 预填后）/ 32.7 tok/s（经桥 8780）",
+        "prefill": "716.7 tok/s @4,825 token（6.7 s）",
+        "ttft": "1.34–1.41 s（短题面）/ 6.7 s @4.8K",
+        "drafts": "MTP 接受 232 / 343（67.6%）",
+        "expertCacheHit": "53.6%（87,786 / 163,840 次查表）",
+        "vram": "7,147 MiB / 8,151 MiB（引擎自报 loaded 5.2 GiB + KV 0.3–0.4 GiB）",
+        "ram": "16 GB 物理内存是唯一硬边界：ram-reserve 2048 MiB 之下只剩 3.4–3.7 GiB 可钉，专家装不满，其余流式读 SSD"
+      },
+      "notes": "架构 qwen4exp/kA3b：40 层（30 层 gated delta-net + 10 层 QSA 稀疏注意力）、256 专家 top-8、原生上下文 1,048,576。包内含视觉塔（--vision dynamic）与 MTP 草稿头，识图与思考都不需要额外文件。2026-12-19 实测把本机档位从 65,536 提到 131,072：显存 7,029 MiB/8,151 MiB、73,490 token 藏针通过（prefill 1,420 tok/s、TTFT 51.9 s）、长输出 38–41 tok/s。⚠ 131,072 是当前显存余量下的实测选择，不是模型能力上限。"
+    }
+  ]
+}

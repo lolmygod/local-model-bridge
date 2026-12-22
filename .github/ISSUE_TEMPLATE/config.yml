@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 安全漏洞报告
+    url: https://github.com/lolmygod/local-model-bridge/security/advisories/new
+    about: 请勿通过公开 issue 报告漏洞

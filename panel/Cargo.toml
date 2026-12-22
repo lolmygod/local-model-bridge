@@ -1,0 +1,16 @@
+[package]
+name = "local-model-bridge-panel"
+version = "0.1.0"
+edition = "2021"
+description = "Rust/WebView2 desktop panel for the local model bridge"
+
+[dependencies]
+wry = "0.53"
+tao = "0.34"
+windows = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Dwm", "Win32_System_Threading"] }
+
+[profile.release]
+opt-level = 2
+strip = true
+lto = true
+codegen-units = 1

@@ -1,0 +1,45 @@
+name: Bug report
+description: 报告可复现的问题（请勿粘贴日志全文或真实会话内容）
+title: "[Bug] "
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        提交前请确认：不含密钥、真实请求内容、个人邮箱/手机号。
+        先查 [踩坑实录](../../blob/main/bridge/PITFALLS.md)，多数现象已有判据。
+  - type: dropdown
+    id: component
+    attributes:
+      label: 组件
+      options: [bridge / Node 兼容层, bridge / Rust 桥, panel / Rust 桌面控制台, docs / 配置与文档]
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望行为
+      description: 一句话写清判据（下游实际应收到什么）
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: 实际行为
+      description: 附关键报错行，不要贴整份日志
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: 复现步骤
+      description: 启动命令 / 配置文件关键项 / 客户端动作
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: 环境
+      placeholder: "Windows 11 x64 / RTX 5070 8GB / Basalt 0.7.3 / node 22"
+    validations:
+      required: true

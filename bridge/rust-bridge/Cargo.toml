@@ -1,0 +1,13 @@
+[package]
+name = "local-model-bridge-rs"
+version = "0.1.0"
+edition = "2021"
+description = "OpenAI-compatible local model bridge, std-only rewrite"
+
+[dependencies]
+# 零外部依赖：网络慢、MSVC 缺失，全部用 std 手写。
+# 若后续需要 serde_json/tokio，再按实测速度决定。
+
+[profile.release]
+opt-level = 2
+strip = true

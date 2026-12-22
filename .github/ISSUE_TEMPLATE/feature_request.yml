@@ -1,0 +1,25 @@
+name: Feature request
+description: 提议新能力或改进
+title: "[Feature] "
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: 要解决的实际问题
+      description: 不写「希望支持 X」，写「遇到 Y 场景时现在会失败/测不到」
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 建议做法
+    validations:
+      required: true
+  - type: textarea
+    id: criteria
+    attributes:
+      label: 验收判据
+      description: 怎么证明它真的生效（下游读回什么值）
+    validations:
+      required: true

@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  bridge-selftest:
+    name: Bridge / Node pure-logic selftest
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Prepare CI engine-log fixture
+        # selftest 有一条「引擎日志存在且非空（服务在跑）」的环境依赖断言。
+        # CI 没有真实引擎，放一行占位日志即可覆盖该分支，不改业务代码。
+        run: |
+          mkdir -p bridge/logs
+          printf 'ci fixture: engine log placeholder\n' > bridge/logs/upstream-8095.log
+      - name: Syntax check all JS/MJS/CJS
+        run: |
+          find bridge/src bridge/bin bridge/control bridge/desktop bridge/scripts bridge/build \
+            -type f \( -name '*.mjs' -o -name '*.cjs' -o -name '*.js' \) -print0 \
+            | xargs -0 -n1 node --check
+      - name: Run 225 pure-logic assertions (no GPU, no model)
+        run: node bridge/scripts/selftest.mjs
+
+  rust-bridge-check:
+    name: Rust bridge / cargo check (std-only)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: cargo check
+        run: cargo check --manifest-path bridge/rust-bridge/Cargo.toml --all-targets

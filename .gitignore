@@ -1,0 +1,78 @@
+# =============================================================================
+# local-model-bridge — gitignore
+# 原则：仓库只放「源码 + 文档 + 清单」，任何模型资产、构建产物、运行态都不入 Git。
+# GitHub 单文件硬上限 100 MB；本项目单个模型权重就 24.68 GiB，绝不能靠 LFS 硬塞。
+# =============================================================================
+
+# --- 模型权重 / 引擎 / 工具链（几十 GB 级静态资产，单独存放）---
+*.basalt
+*.gguf
+*.safetensors
+*.ninfer
+*.onnx
+*.bin
+*.pt
+*.ckpt
+*.zip
+*.7z
+*.tar.gz
+/models/basalt-*/
+/models/qwen4-*/
+/models/_toolchain/
+/models/_downloads/
+
+# --- Node / Electron / SEA 构建产物 ---
+node_modules/
+dist/
+build/.sea/
+*.exe
+*.dll
+*.node
+*.pdb
+
+# --- Rust 构建产物与目标目录 ---
+target/
+**/target/
+*.o
+*.obj
+*.rlib
+*.rmeta
+.cargo/
+
+# --- 运行时状态与日志（含真实请求内容，绝不提交）---
+logs/
+state/
+*.log
+*.jsonl
+requests*.json
+
+# --- 本机备份 / 工具链副本 / 临时目录 ---
+_backup/
+_rust/
+_downloads/
+_toolchain/
+tmp/
+temp/
+*.tmp
+
+# --- 密钥与凭据（哪怕目前只是本地占位符也养成习惯）---
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.pfx
+*.p12
+id_ed25519
+id_rsa
+.git-credentials
+*secret*
+*credential*
+
+# --- 操作系统与编辑器 ---
+Thumbs.db
+desktop.ini
+.DS_Store
+.vscode/
+.idea/
+*.swp

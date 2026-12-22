@@ -1,0 +1,103 @@
+{
+  "activeProfile": "qwen4-35b-a3b",
+  "profiles": {
+    "qwen4-35b-a3b": {
+      "model": {
+        "kind": "external",
+        "id": "qwen4-35b-a3b",
+        "path": "E:\\local-models\\qwen4-35b-a3b\\Qwen4-35B-A3B-STQ-2.500bpw-8GB.basalt",
+        "context": 196608,
+        "serve": {
+          "exe": "E:\\local-models\\basalt-0.7.3\\bin\\basalt.exe",
+          "cwd": "E:\\local-models\\basalt-0.7.3",
+          "port": 8095,
+          "readyMs": 900000,
+          "workerImage": "basalt.exe",
+          "env": {
+            "PATH": "E:\\local-models\\_toolchain\\cuda\\13.3\\bin\\x64;%PATH%",
+            "PYTHONUTF8": "1",
+            "PYTHONPATH": ""
+          },
+          "argv": [
+            "serve",
+            "--model",
+            "{model}",
+            "--alias",
+            "qwen4-35b-a3b",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            "{port}",
+            "--kv",
+            "nvfp4",
+            "--max-context",
+            "196608",
+            "--ple-io",
+            "direct",
+            "--drafter",
+            "mtp",
+            "--vision",
+            "dynamic",
+            "--vram-reserve-mib",
+            "448",
+            "--ram-reserve-mib",
+            "2048",
+            "--stall-seconds",
+            "300",
+            "--reasoning-effort",
+            "high",
+            "--fit-max-tokens"
+          ]
+        }
+      },
+      "sampling": {
+        "maxTokens": 49152,
+        "segmentTokens": 4096,
+        "maxSegments": 8
+      },
+      "admission": {
+        "timeBudgetSec": 1260,
+        "prefillTps": 1200,
+        "decodeTps": 40
+      },
+      "tools": {
+        "mode": "passthrough",
+        "keep": ""
+      },
+      "harness": {
+        "routeId": "local-35b",
+        "displayName": "Qwen4 35B-A3B 本地"
+      },
+      "workbuddy": {
+        "images": true
+      }
+    }
+  },
+  "tools": {
+    "deny": "web_search,WebSearch"
+  },
+  "server": {
+    "host": "127.0.0.1",
+    "port": 8780,
+    "maxConcurrent": 1,
+    "requestBodyLimitMb": 32
+  },
+  "control": {
+    "host": "127.0.0.1",
+    "port": 8780
+  },
+  "authToken": "local-model-bridge",
+  "harness": {
+    "profile": "desktop",
+    "fallback": {
+      "provider": "deepseek-account",
+      "model": "deepseek-flash",
+      "reasoningEffort": "max"
+    }
+  },
+  "runtime": {
+    "logFile": "logs/bridge.log",
+    "logLevel": "info",
+    "stateDir": "state"
+  }
+}
