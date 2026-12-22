@@ -29,10 +29,9 @@ E:\local-models\
   **全程没有控制台窗口**（2026-12-12 修掉了 Basalt 的 python 自己申请控制台那个窗口）。
 - 它做的事：拉 `bin/serve.mjs`（前门 **8780**）→ 拉 `basalt.exe serve`（引擎 **8095**）
   → 等引擎自报 `/health.loaded = true` → 按实测上下文改 Harness 路由 + WorkBuddy 条目。
-- 档位：`--kv nvfp4 --max-context 32768 --drafter mtp --ple-io direct --vision dynamic --reasoning-effort high`。
-- 实测：decode **31.9–32.7 tok/s**｜prefill **716.7 tok/s @4.8K**｜显存 **7.0–7.1 / 8.15 GiB**。
-- ⚠ **瓶颈是 16 GB 内存**：能被钉住的权重只有 5.2 GiB（显存 4.7 + 内存 0.5），
-  其余 7.3 GiB 专家边生成边从 SSD 读（命中率 53.6%）。关掉吃内存的程序比调参数有效。
+- 本地当前设定（2026-12-22）：上下文 **196,608（约 190K）**、输出额度 **49,152（约 49K）**；引擎参数 `--kv nvfp4 --max-context 196608 --drafter mtp --ple-io direct --vision dynamic --reasoning-effort high --fit-max-tokens`。
+- 实测速度（2026-12-22）：输出 **60 tok/s**｜预填充 **约 1000 tok/s**。
+- ⚠ **瓶颈是 16 GB 内存**：桌面同开 Steam++ / 抖音时可用 RAM 不足会触发 `RAM ran out loading`，启动前需留出足够空闲内存。关掉吃内存的程序比调参数有效。
 
 ## 重装引擎依赖（本机 pip 装不上时的唯一可靠路）
 

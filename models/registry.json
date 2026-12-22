@@ -27,20 +27,18 @@
         "file": "Qwen4-35B-A3B-STQ-2.500bpw-8GB.basalt",
         "note": "官方 pack 是 jesdga/Qwen4-35B-A3B-Basalt（NVFP4 32.0 GiB，面向 32 GB 卡）；本机 8 GB 显存 / 16 GB 内存只能用社区 STQ 8 GB 档（专家 2.5bpw，9.52 GiB）。"
       },
-      "flags": "--kv nvfp4 --max-context 131072 --drafter mtp --ple-io direct --vision dynamic --reasoning-effort high --fit-max-tokens",
+      "flags": "--kv nvfp4 --max-context 196608 --drafter mtp --ple-io direct --vision dynamic --reasoning-effort high --fit-max-tokens",
       "measured": {
-        "date": "2026-12-12",
+        "date": "2026-12-22",
         "stack": "Basalt 0.7.3 / STQ 2.500bpw / nvfp4 KV / MTP drafter / ple-io direct",
-        "load": "10.8–23 s（权重 5.2 GiB：cuda0 4.7 GiB + RAM 0.5 GiB；7863–7878 个专家、7.3 GiB 留在 SSD 按需读）",
-        "decode": "31.9 tok/s（400 token 预填后）/ 32.7 tok/s（经桥 8780）",
-        "prefill": "716.7 tok/s @4,825 token（6.7 s）",
-        "ttft": "1.34–1.41 s（短题面）/ 6.7 s @4.8K",
-        "drafts": "MTP 接受 232 / 343（67.6%）",
-        "expertCacheHit": "53.6%（87,786 / 163,840 次查表）",
-        "vram": "7,147 MiB / 8,151 MiB（引擎自报 loaded 5.2 GiB + KV 0.3–0.4 GiB）",
-        "ram": "16 GB 物理内存是唯一硬边界：ram-reserve 2048 MiB 之下只剩 3.4–3.7 GiB 可钉，专家装不满，其余流式读 SSD"
+        "source": "用户本机实测",
+        "context": 196608,
+        "outputCap": 49152,
+        "decode": "60 tok/s",
+        "prefill": "约 1000 tok/s",
+        "ram": "16 GB 物理内存是唯一硬边界：Steam++ / 抖音等同开时可用 RAM 不足会触发引擎 RAM ran out loading；启动前需留出足够空闲内存"
       },
-      "notes": "架构 qwen4exp/kA3b：40 层（30 层 gated delta-net + 10 层 QSA 稀疏注意力）、256 专家 top-8、原生上下文 1,048,576。包内含视觉塔（--vision dynamic）与 MTP 草稿头，识图与思考都不需要额外文件。2026-12-19 实测把本机档位从 65,536 提到 131,072：显存 7,029 MiB/8,151 MiB、73,490 token 藏针通过（prefill 1,420 tok/s、TTFT 51.9 s）、长输出 38–41 tok/s。⚠ 131,072 是当前显存余量下的实测选择，不是模型能力上限。"
+      "notes": "架构 qwen4exp/kA3b：40 层（30 层 gated delta-net + 10 层 QSA 稀疏注意力）、256 专家 top-8、原生上下文 1,048,576。包内含视觉塔（--vision dynamic）与 MTP 草稿头，识图与思考都不需要额外文件。上下文 196,608（约 190K）与输出额度 49,152（约 49K）为本地当前设定，与 bridge/bridge.config.json 一致；196,608 不是模型能力上限。"
     }
   ]
 }

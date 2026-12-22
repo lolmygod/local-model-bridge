@@ -19,7 +19,7 @@ WorkBuddy ────────┘         ↑ 兼容层：准入 / 时间预
 
 | 剖面 | 模型 | 引擎 | 上下文 | 能力 |
 |---|---|---|---|---|
-| `qwen4-35b-a3b` **← 唯一** | Qwen4-35B-A3B STQ 2.500bpw（`.basalt` 单文件，qwen4exp） | Basalt 0.7.3（`basalt.exe serve`，C++ 引擎 + 包内 python 服务端） | 65536 | 全工具透传 + **识图**（包内含视觉塔） |
+| `qwen4-35b-a3b` **← 唯一** | Qwen4-35B-A3B STQ 2.500bpw（`.basalt` 单文件，qwen4exp） | Basalt 0.7.3（`basalt.exe serve`，C++ 引擎 + 包内 python 服务端） | **196608** | 全工具透传 + **识图**（包内含视觉塔） |
 
 ⚠ Basalt 的 `/health` 里**没有 pool**（它按 expert cache 分层，没有「设备池」这个概念），
 所以 `pool` 恒为 `null`，准入层拿不到池就**不拦**（放行）—— 超长题面的保护交给引擎自己的容量检查。
@@ -43,7 +43,7 @@ node bin/control.mjs bind-workbuddy                 # 写 WorkBuddy 的模型列
 桌面窗口：双击 `LocalModelBridge.exe`（三个动作：启停 / 看显存 / 控制接入）。
 `bridge.config.json` 是**唯一配置来源**（代码里没有默认值副本；未知键会在校验期报错）。
 
-## 当前档位（2026-12-12 实测，换代后）
+## 当前档位（2026-12-22 本地设定与实测）
 
 ### 唯一剖面：`qwen4-35b-a3b`（Basalt 0.7.3 + Qwen4-35B-A3B STQ 2.500bpw）
 
@@ -54,30 +54,25 @@ node bin/control.mjs bind-workbuddy                 # 写 WorkBuddy 的模型列
 | CUDA | `_toolchain\cuda\13.3\bin\x64` 进 PATH | 缺了 `basalt.exe` 立刻退出，`0xC0000135`（找不到 DLL）且**没有任何提示** |
 | 模型件 | `Qwen4-35B-A3B-STQ-2.500bpw-8GB.basalt`（24.68 GiB） | 单文件内含权重 / tokenizer / 视觉塔 / MTP 草稿头；SHA-256 与官方公布值一致 |
 | 架构 | qwen4exp `kA3b` | 40 层（30 层 gated delta-net + 10 层 QSA 稀疏注意力）/ 256 专家 top-8 / 原生上下文 1,048,576 |
-| 上下文 | **65,536** | 8 GB 档配方 32K → 2026-12-12 实测放到 64K（KV nvfp4 约 560 MiB；`slots` 2392→2377，decode 反而 36 tok/s） |
-| 专家分层 | 显存 4.7 GiB + 内存 0.5 GiB，**7.3 GiB 留在 SSD 按需读** | Basalt 只把专家放显存和内存，**不流式读盘**；本机 16 GB 内存钉不满，7863 个专家走 SSD |
-| 输出额度 | `sampling.maxTokens` **32768** | 与旧 35B 档对齐；Harness 路由 / WorkBuddy 条目都按它写 |
-| KV | `--kv nvfp4` | 0.55–0.6 GiB @64K；换 `int8` 要多吃一倍 |
-| 草稿 | `--drafter mtp`（8 GB 配方指定） | 实测接受 232 / 343（67.6%） |
+| 上下文 | **196,608（约 190K，`--max-context 196608`）** | 本地当前设定；桌面同开 Steam++ / 抖音时可用 RAM 不足会启动失败 |
+| 专家分层 | 显存 + 内存钉不满，其余专家留在 SSD 按需读 | Basalt 只把专家放显存和内存；16 GB 物理内存是硬边界 |
+| 输出额度 | `sampling.maxTokens` **49,152（约 49K）** | Harness 路由 / WorkBuddy 条目按它写 |
+| KV | `--kv nvfp4` | 换 `int8` 要多吃一倍 |
+| 草稿 | `--drafter mtp` | 8 GB 配方指定 |
 | n-gram 表 | `--ple-io direct` | 约 20 GiB 的 PLE 表从 SSD 按 4 KiB 读，不占内存；`--ple-io ram` 要多锁 11 GiB，本机用不了 |
 | 识图 | `--vision dynamic` | 视觉塔借专家缓存槽，不常驻显存 |
 | 思考 | `--reasoning-effort high` | 按请求的 `reasoning_effort` 走；流式思考帧与 ninfer 同形态 |
 
-**实测速度**（RTX 5070 Laptop 8 GB / Ryzen 9 8945HX / 16 GB；启动前 VRAM 空闲 6,627 MiB）：
+**实测速度**（2026-12-22，RTX 5070 Laptop 8 GB / Ryzen 9 8945HX / 16 GB）：
 
 | 场景 | 数值 |
 |---|---|
-| 加载 | 10.8 s（直启）/ 20–23 s（经桥冷启，含探活确认 `loaded:true`） |
-| decode | **36–40 tok/s**（64K 档，400 token / 长文实测）；桥面上报 40 |
-| prefill | **716.7 tok/s @4,825 token**（6.7 s）；短题面 20–60 tok/s（首 token 前的那 86 token 不具代表性） |
-| TTFT | 1.34–1.41 s（短题面）/ 6.7 s @4.8K |
-| 专家缓存命中 | 53.6%（87,786 / 163,840 次查表） |
-| 显存 | 7,147 MiB / 8,151 MiB（权重 5.2 GiB + KV 0.4 GiB + reserve 700 MiB） |
+| 输出（DECODE） | **60 tok/s** |
+| 预填充（PREFILL） | **约 1000 tok/s** |
 
-⚠ **这台机器的硬边界是内存，不是显存**：16 GB 物理内存减去桌面与 WorkBuddy，`ram-reserve-mib 2048`
-之下只剩 3.4–3.7 GiB 可钉，引擎自己就会打
-`the whole complement does not fit in RAM … the hottest 0.00 GiB are kept in RAM`，
-之后靠 SSD 读专家。关掉吃内存的程序（或加内存）比调任何引擎参数都有效。
+⚠ **这台机器的硬边界是内存，不是显存**：16 GB 物理内存减去桌面、WorkBuddy、Steam++ 与抖音，
+引擎启动期可用 RAM 会跌破 2 GiB 并报 `RAM ran out loading (978 MiB free)`，
+即使 `--ram-reserve-mib 2048` 也救不了。关掉吃内存的程序（或加内存）比调任何引擎参数都有效。
 
 ## 四条机制（都在兼容层，引擎不知道它们存在）
 
@@ -149,7 +144,7 @@ docs/                机制总览 + 当日历史记录
 | **本地请求计数** | 面板显存卡片下面那一行：`N 次 · 最近 X 秒前`（绿=真在用；黄=0 次） |
 | 同上，命令行 | `curl -s http://127.0.0.1:8780/health \| jq .requests` → `{total, lastAt, lastModel, byModel}` |
 | 最近一次模型 | `requests.lastModel` 必须是 `qwen4-35b-a3b` |
-| 速度 sanity check | 本地 30–33 tok/s（8 GB 档）；**上百 tok/s 一定是云端** |
+| 速度 sanity check | 本地输出约 **60 tok/s**、预填充约 **1000 tok/s**；**输出上百 tok/s 一定是云端** |
 
 ⚠ 计数只在**桥收到请求**时增长。它是 0 就说明客户端没往 8780 发 —— 此时要么服务没起、
 要么聊天侧选的不是这个模型（WorkBuddy / Harness 都会**按会话记住**上次的模型，
