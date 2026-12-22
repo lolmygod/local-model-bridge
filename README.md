@@ -6,7 +6,10 @@
 
 **60 tok/s 输出 · 1,100 tok/s 预填充**，本机 RTX 5070 Laptop 8 GB 跑 Qwen4-35B-A3B，上下文 196,608。
 
-![DeepSeek Harness 里的本地模型面板：预填充 1,144 tok/s](docs/assets/panel.png)
+<p>
+  <img src="docs/assets/panel.png" width="49%" alt="DeepSeek Harness 里的本地模型面板：预填充 1,144 tok/s">
+  <img src="docs/assets/harness-stats.png" width="49%" alt="DeepSeek Harness 会话统计：输出速度（TPS）63 tok/s">
+</p>
 
 把本机推理引擎接到 OpenAI 兼容端点，供 DeepSeek Harness、WorkBuddy 等客户端切到本地模型。一个 Node 兼容层（`:8780`）负责协议转换、准入和接入绑定；一个 Rust + WebView2 小窗口负责启停和看显存。
 
