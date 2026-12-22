@@ -66,7 +66,7 @@ node bin/control.mjs bind-workbuddy                 # 写 WorkBuddy 的模型列
 | 场景 | 数值 |
 |---|---|
 | 输出（DECODE） | **60 tok/s** |
-| 预填充（PREFILL） | **约 1000 tok/s** |
+| 预填充（PREFILL） | **1,100 tok/s** |
 
 ⚠ **这台机器的硬边界是内存，不是显存**：16 GB 物理内存减去桌面、WorkBuddy、Steam++ 与抖音，
 引擎启动期可用 RAM 会跌破 2 GiB 并报 `RAM ran out loading (978 MiB free)`，
@@ -142,7 +142,7 @@ docs/                机制总览 + 当日历史记录
 | **本地请求计数** | 面板显存卡片下面那一行：`N 次 · 最近 X 秒前`（绿=真在用；黄=0 次） |
 | 同上，命令行 | `curl -s http://127.0.0.1:8780/health \| jq .requests` → `{total, lastAt, lastModel, byModel}` |
 | 最近一次模型 | `requests.lastModel` 必须是 `qwen4-35b-a3b` |
-| 速度 sanity check | 本地输出约 **60 tok/s**、预填充约 **1000 tok/s**；**输出上百 tok/s 一定是云端** |
+| 速度 sanity check | 本地输出约 **60 tok/s**、预填充约 **1,100 tok/s**；**输出上百 tok/s 一定是云端** |
 
 ⚠ 计数只在**桥收到请求**时增长。它是 0 就说明客户端没往 8780 发 —— 此时要么服务没起、
 要么聊天侧选的不是这个模型（WorkBuddy / Harness 都会**按会话记住**上次的模型，

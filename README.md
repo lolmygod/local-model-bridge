@@ -4,9 +4,11 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20x64-blue.svg)](docs/GITHUB-SETUP.md)
 
-把本机推理引擎接到 OpenAI 兼容端点，供 DeepSeek Harness、WorkBuddy 等客户端切到本地模型。一个 Node 兼容层（`:8780`）负责协议转换、准入和接入绑定；一个 Rust + WebView2 小窗口负责启停和看显存。
+**60 tok/s 输出 · 1,100 tok/s 预填充**，本机 RTX 5070 Laptop 8 GB 跑 Qwen4-35B-A3B，上下文 196,608。
 
-![桌面控制台](docs/assets/panel.png)
+![DeepSeek Harness 里的本地模型面板：预填充 1,144 tok/s](docs/assets/panel.png)
+
+把本机推理引擎接到 OpenAI 兼容端点，供 DeepSeek Harness、WorkBuddy 等客户端切到本地模型。一个 Node 兼容层（`:8780`）负责协议转换、准入和接入绑定；一个 Rust + WebView2 小窗口负责启停和看显存。
 
 ## 为什么是两层
 
@@ -29,7 +31,7 @@ WorkBuddy ────────┘      ↑
 | 上下文 | 196,608（约 190K） |
 | 输出额度 | 49,152（约 49K） |
 | 输出速度 | 60 tok/s |
-| 预填充 | 约 1000 tok/s |
+| 预填充 | 1,100 tok/s |
 
 ## 目录
 

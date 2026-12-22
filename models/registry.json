@@ -35,7 +35,7 @@
         "context": 196608,
         "outputCap": 49152,
         "decode": "60 tok/s",
-        "prefill": "约 1000 tok/s",
+        "prefill": "1,100 tok/s",
         "ram": "16 GB 物理内存是唯一硬边界：Steam++ / 抖音等同开时可用 RAM 不足会触发引擎 RAM ran out loading；启动前需留出足够空闲内存"
       },
       "notes": "架构 qwen4exp/kA3b：40 层（30 层 gated delta-net + 10 层 QSA 稀疏注意力）、256 专家 top-8、原生上下文 1,048,576。包内含视觉塔（--vision dynamic）与 MTP 草稿头，识图与思考都不需要额外文件。上下文 196,608（约 190K）与输出额度 49,152（约 49K）为本地当前设定，与 bridge/bridge.config.json 一致；196,608 不是模型能力上限。"
