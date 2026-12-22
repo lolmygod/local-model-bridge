@@ -8,12 +8,10 @@ DeepSeek Harness ─┐
 WorkBuddy ────────┘         ↑ 兼容层：准入 / 时间预算 / 分段续写 / 可见化
 ```
 
-一个开关把 Harness 的默认模型切到本机模型，用完再切回去。**Harness 侧一个字节都不改** ——
-只在它的 patch 层写两段 YAML。
+一个开关把 Harness 的默认模型切到本机模型，用完切回去。Harness 侧不改代码，只在它的 patch 层写两段 YAML。
 
-一条路走到底：**只有一种引擎形态**（外部进程：现在的 Basalt）、**一个剖面在跑**
-（显存只装得下一份）。2026-10-21 退役内置 llama.cpp 引擎与 proxy 工具模式，
-2026-12-12 又退役了 PolyStrata（KVMem）与 ninfer 两套引擎 —— 现在只有 Basalt 一条路。
+当前只有一种引擎形态（外部进程：Basalt）和一个剖面在跑（显存只装得下一份）。
+2026-10-21 退役内置 llama.cpp 引擎与 proxy 工具模式，2026-12-12 退役 PolyStrata（KVMem）与 ninfer。
 
 **一个剖面**（`bridge.config.json` 的 profiles，面板下拉 / `switch` 切换）：
 
@@ -74,7 +72,7 @@ node bin/control.mjs bind-workbuddy                 # 写 WorkBuddy 的模型列
 引擎启动期可用 RAM 会跌破 2 GiB 并报 `RAM ran out loading (978 MiB free)`，
 即使 `--ram-reserve-mib 2048` 也救不了。关掉吃内存的程序（或加内存）比调任何引擎参数都有效。
 
-## 四条机制（都在兼容层，引擎不知道它们存在）
+## 兼容层做的四件事
 
 | 机制 | 模块 | 一句话 |
 |---|---|---|
@@ -134,7 +132,7 @@ state/ logs/         运行状态与日志
 docs/                机制总览 + 当日历史记录
 ```
 
-## 怎么确认请求**真的**落在本地
+## 怎么确认请求落在本地
 
 界面写着「本地」不等于请求走了本地 —— 2026-11-01 就翻过一次车：会话模型仍绑着云端，
 界面上名字却是本地的，用户以为这台 8 GB 机器跑出了 172 tok/s（那个数只有云端给得出）。
@@ -181,9 +179,9 @@ Basalt 的窗口问题另有原因，见下面这条 —— 它是**引擎那一
 Get-Process WindowsTerminal,OpenConsole -ErrorAction SilentlyContinue   # 启动前后都应为空
 ```
 
-## 三条会致命的契约
+## 接入约定
 
-删掉任何一条，这套东西立刻失效而且**不报错**。
+这三处错了不会报错，功能只是静默失效。
 
 **① 路由必须带 Authorization 头。** pi-ai 在既无 apiKey 又无该头时直接 throw
 `No API key for provider`，请求还没发出去就失败。本地服务不校验，是客户端库的问题。
@@ -195,7 +193,7 @@ Get-Process WindowsTerminal,OpenConsole -ErrorAction SilentlyContinue   # 启动
 而 Harness 按声明值规划请求。错位 → 从第二轮起 context shift 失败、usage 全为 0，
 看起来像「模型不干活」。所以 `start` 是**探活之后再取 `/health` 的实测值**写进路由。
 
-## 一条会致命的操作顺序：悬空绑定
+## 启停顺序：别留下悬空绑定
 
 `start` 第一行清掉可能残留的旧绑定；`stop` 先解绑再杀进程。
 顺序反了会留下一段「默认模型指向死端点」的窗口 —— 那期间 Harness 发的**每一个**请求都失败，
