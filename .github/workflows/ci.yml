@@ -21,12 +21,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Prepare CI engine-log fixture
-        # selftest 有一条「引擎日志存在且非空（服务在跑）」的环境依赖断言。
-        # CI 没有真实引擎，放一行占位日志即可覆盖该分支，不改业务代码。
-        run: |
-          mkdir -p bridge/logs
-          printf 'ci fixture: engine log placeholder\n' > bridge/logs/upstream-8095.log
+      - name: Prepare CI fixtures (config template + empty model placeholders)
+        # selftest 校验配置路径指向真实文件；CI 无 24.68 GiB 权重，
+        # 用脱敏模板 + 占位文件生成临时配置，同时验证 example 与校验器一致。
+        run: node scripts/ci-setup.mjs
       - name: Syntax check all JS/MJS/CJS
         run: |
           find bridge/src bridge/bin bridge/control bridge/desktop bridge/scripts bridge/build \
