@@ -33,7 +33,17 @@ jobs:
             -type f \( -name '*.mjs' -o -name '*.cjs' -o -name '*.js' \) -print0 \
             | xargs -0 -n1 node --check
       - name: Run 225 pure-logic assertions (no GPU, no model)
-        run: node bridge/scripts/selftest.mjs
+        run: |
+          set +e
+          node bridge/scripts/selftest.mjs > selftest.out 2>&1
+          code=$?
+          tail -n 12 selftest.out
+          if [ "$code" -ne 0 ]; then
+            tail -n 8 selftest.out | while IFS= read -r line; do
+              echo "::error::$line"
+            done
+          fi
+          exit "$code"
 
   rust-bridge-check:
     name: Rust bridge / cargo check (std-only)
