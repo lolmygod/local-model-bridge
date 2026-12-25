@@ -16,7 +16,7 @@
 </p>
 <p align="center"><sub>左：Basalt 面板，预填充 1,144 tok/s　·　右：Harness 会话统计，输出 63 tok/s　·　点图看原图</sub></p>
 
-兼容层（Node.js，`:8780`）负责协议转换、准入与客户端绑定；桌面控制台（Rust + WebView2，单 exe）负责启停与显存观察。
+兼容层生产默认走纯 Rust 桥（`bridge/rust-bridge/`，std-only 零 crate 依赖，`:8780`）负责协议转发、工具过滤与引擎启停；Node.js 桥保留完整准入/分段续写逻辑（`bridge/src/`，`bin/control.mjs` 亦可作绑定 CLI）。桌面控制台（`panel/`，Rust + WebView2，单 exe ~920 KB）负责秒开窗口、启停与看门狗自愈（桥退出自动拉桥，绝不自动拉模型）。
 
 ## 怎么工作
 
@@ -95,9 +95,15 @@ node bridge/scripts/selftest.mjs            # 225 项纯逻辑自检，不占显
 node bridge/scripts/smoke.mjs               # 23 项端到端，需要服务在跑
 node bridge/scripts/selftest-bind.mjs       # 38 项 Harness 绑定
 node bridge/scripts/selftest-workbuddy.mjs  # 25 项 WorkBuddy 条目写回
+node bridge/scripts/verify-panel-html.mjs   # 8 项面板 HTML 状态机 VM 测试（不占显存）
+
+# Rust 桥（std-only）
+cargo test --release --manifest-path bridge/rust-bridge/Cargo.toml --bin local-model-bridge-rs
+cargo build --release --manifest-path bridge/rust-bridge/Cargo.toml
+node bridge/rust-bridge/tests/verify-api.mjs   # 22 项隔离集成测试（假引擎 + 独立端口，不碰生产）
 ```
 
-预期输出：`纯逻辑自检全部通过：225 项`。GitHub Actions 每次 push 跑 Node 自检和 Rust `cargo check`，配置见 [.github/workflows/ci.yml](.github/workflows/ci.yml)。
+预期输出：`纯逻辑自检全部通过：225 项`。GitHub Actions 每次 push 跑 Node 自检、面板 VM、Rust `cargo test` 与 22 项隔离集成测试，配置见 [.github/workflows/ci.yml](.github/workflows/ci.yml)。
 
 ## 更多文档
 

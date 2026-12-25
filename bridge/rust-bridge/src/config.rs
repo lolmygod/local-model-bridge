@@ -37,17 +37,24 @@ pub struct Config {
     pub context: Tokens,
     pub serve: ServeConfig,
     pub max_tokens: Tokens,
+    #[allow(dead_code)]
     pub segment_tokens: Tokens,
+    #[allow(dead_code)]
     pub max_segments: usize,
     pub keep: Vec<String>,
     pub deny: Vec<String>,
     pub server_host: String,
     pub server_port: Port,
     pub control_port: Port,
+    pub max_concurrent: usize,
+    pub request_body_limit: usize,
+    pub tools_mode: String,
+    #[allow(dead_code)]
     pub auth_token: String,
     /// 绑定层：Harness patch 里的路由 id / 显示名，WorkBuddy 条目字段。
     pub harness_route_id: String,
     pub harness_display_name: String,
+    #[allow(dead_code)]
     pub workbuddy_images: bool,
 }
 
@@ -88,7 +95,16 @@ impl Config {
         deep_merge(&mut raw, &overlay);
         let serve = raw.get("model").and_then(|m| m.get("serve")).ok_or_else(|| BridgeError::Invalid("缺 model.serve".into()))?;
         let env = serve.get("env");
-        let port = serve.num("port").and_then(Port::from_f64).unwrap_or(Port::new(8095));
+        let port = serve.num("port").and_then(Port::from_f64)
+            .filter(|p| p.get() != 0).unwrap_or(Port::new(8095));
+        let server_port = raw.get("server").and_then(|s| s.num("port")).and_then(Port::from_f64)
+            .filter(|p| p.get() != 0).unwrap_or(Port::new(8780));
+        let control_port = raw.get("control").and_then(|c| c.num("port")).and_then(Port::from_f64)
+            .filter(|p| p.get() != 0).unwrap_or(Port::new(8781));
+        let max_concurrent = raw.get("server").and_then(|s| s.num("maxConcurrent"))
+            .unwrap_or(1.0).clamp(1.0, 8.0) as usize;
+        let body_limit_mb = raw.get("server").and_then(|s| s.num("requestBodyLimitMb"))
+            .unwrap_or(32.0).clamp(1.0, 512.0) as usize;
         let path_env = env.and_then(|e| e.str("PATH")).unwrap_or("").to_string();
         let python_utf8 = env.and_then(|e| e.str("PYTHONUTF8")).unwrap_or("").to_string();
         let python_path = env.and_then(|e| e.str("PYTHONPATH")).unwrap_or("").to_string();
@@ -127,8 +143,11 @@ impl Config {
             keep: split_names(raw.get("tools").and_then(|t| t.str("keep")).unwrap_or("")),
             deny: split_names(raw.get("tools").and_then(|t| t.str("deny")).unwrap_or("")),
             server_host: raw.get("server").and_then(|s| s.str("host")).unwrap_or("127.0.0.1").to_string(),
-            server_port: raw.get("server").and_then(|s| s.num("port")).and_then(Port::from_f64).unwrap_or(Port::new(8780)),
-            control_port: raw.get("control").and_then(|c| c.num("port")).and_then(Port::from_f64).unwrap_or(Port::new(8781)),
+            server_port,
+            control_port,
+            max_concurrent,
+            request_body_limit: body_limit_mb * 1024 * 1024,
+            tools_mode: raw.get("tools").and_then(|t| t.str("mode")).unwrap_or("passthrough").to_string(),
             auth_token: raw.str("authToken").unwrap_or("").to_string(),
             harness_route_id: raw.get("harness").and_then(|h| h.str("routeId")).unwrap_or("").to_string(),
             harness_display_name: raw.get("harness").and_then(|h| h.str("displayName"))
@@ -144,6 +163,7 @@ impl Config {
         self.serve.argv.iter().map(|a| a.replace("{model}", model).replace("{port}", &port)).collect()
     }
 
+    #[allow(dead_code)]
     pub fn state_dir(&self) -> PathBuf { self.root.join("state") }
 }
 

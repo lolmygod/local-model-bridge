@@ -39,6 +39,7 @@ impl Json {
     pub fn arr(&self, key: &str) -> Option<&[Json]> {
         match self.get(key) { Some(Json::Arr(v)) => Some(v.as_slice()), _ => None }
     }
+    #[allow(dead_code)]
     pub fn obj(&self, key: &str) -> Option<&Json> {
         match self.get(key) { Some(v @ Json::Obj(_)) => Some(v), _ => None }
     }
@@ -122,6 +123,7 @@ pub fn json_array(items: Vec<String>) -> Json {
     Json::Arr(items.into_iter().map(Json::Str).collect())
 }
 pub fn s(v: impl Into<String>) -> Json { Json::Str(v.into()) }
+#[allow(dead_code)]
 pub fn n(v: f64) -> Json { Json::Num(v) }
 pub fn b(v: bool) -> Json { Json::Bool(v) }
 
@@ -272,7 +274,20 @@ impl<'a> Parser<'a> {
                                 .ok_or("bad unicode")?).map_err(|_| "bad unicode")?;
                             let code = u32::from_str_radix(hex, 16).map_err(|_| "bad unicode")?;
                             self.i += 4;
-                            if let Some(ch) = char::from_u32(code) { out.as_mut().unwrap().push(ch); }
+                            // UTF-16 代理对合并（如 emoji \uD83D\uDE00）：漏掉这一步会在重序列化时丢 emoji。
+                            let scalar = if (0xD800..=0xDBFF).contains(&code)
+                                && self.b.get(self.i..self.i + 2) == Some(b"\\u")
+                            {
+                                if let Some(h2) = self.b.get(self.i + 2..self.i + 6)
+                                    .and_then(|s| std::str::from_utf8(s).ok())
+                                    .and_then(|s| u32::from_str_radix(s, 16).ok())
+                                    .filter(|lo| (0xDC00..=0xDFFF).contains(lo))
+                                {
+                                    self.i += 6;
+                                    0x10000 + ((code - 0xD800) << 10) + (h2 - 0xDC00)
+                                } else { 0xFFFD }
+                            } else if (0xD800..=0xDFFF).contains(&code) { 0xFFFD } else { code };
+                            if let Some(ch) = char::from_u32(scalar) { out.as_mut().unwrap().push(ch); }
                         }
                         _ => return Err("bad escape".into()),
                     }
@@ -333,5 +348,13 @@ mod tests {
     fn num_opt_null() {
         assert_eq!(num_opt(None), Json::Null);
         assert_eq!(num_opt(Some(3.0)), Json::Num(3.0));
+    }
+
+    #[test]
+    fn surrogate_pair_emoji_roundtrip() {
+        let j = parse(r#"{"s":"hi \uD83D\uDE00 ok"}"#).unwrap();
+        assert_eq!(j.str("s"), Some("hi 😀 ok"));
+        let again = parse(&j.to_json()).unwrap();
+        assert_eq!(again.str("s"), Some("hi 😀 ok"));
     }
 }

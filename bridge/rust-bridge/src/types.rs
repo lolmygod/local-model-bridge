@@ -2,8 +2,6 @@
 //! 用一个 enum 让引擎状态不可非法。编译期消灭一整类传参错误。
 
 use std::fmt;
-use std::io::Write;
-use std::net::TcpStream;
 
 // ---------------------------------------------------------------------------
 // 错误：一个类型贯穿全项目，实现 std::error::Error，可被任何 ? 组合。
@@ -18,6 +16,8 @@ pub enum BridgeError {
     Io(std::io::Error),
     /// 上游（引擎 / 客户端配置）返回了不可接受的结果。
     Upstream(String),
+    /// 附加上下文，但保留原错误与 source 链（不把 Io 降级成字符串）。
+    Context { msg: String, inner: Box<BridgeError> },
 }
 
 impl fmt::Display for BridgeError {
@@ -26,12 +26,17 @@ impl fmt::Display for BridgeError {
             Self::Invalid(m) => write!(f, "无效输入: {m}"),
             Self::Io(e) => write!(f, "I/O 错误: {e}"),
             Self::Upstream(m) => write!(f, "上游错误: {m}"),
+            Self::Context { msg, inner } => write!(f, "{msg}: {inner}"),
         }
     }
 }
 impl std::error::Error for BridgeError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self { Self::Io(e) => Some(e), _ => None }
+        match self {
+            Self::Io(e) => Some(e),
+            Self::Context { inner, .. } => Some(inner.as_ref()),
+            _ => None,
+        }
     }
 }
 impl From<std::io::Error> for BridgeError {
@@ -50,7 +55,7 @@ pub trait Context<T> {
 }
 impl<T> Context<T> for Result<T, BridgeError> {
     fn context(self, msg: &str) -> Result<T, BridgeError> {
-        self.map_err(|e| BridgeError::Upstream(format!("{msg}: {e}")))
+        self.map_err(|e| BridgeError::Context { msg: msg.to_string(), inner: Box::new(e) })
     }
 }
 
@@ -80,10 +85,12 @@ impl From<Port> for u16 { fn from(p: Port) -> u16 { p.0 } }
 #[derive(Clone, Copy, Debug, PartialEq, PartialOrd, Default)]
 pub struct Mib(f64);
 impl Mib {
+    #[allow(dead_code)]
     pub const fn from_f64(v: f64) -> Self { Self(v) }
     /// 引擎报的是字节，转 MiB 并四舍五入。
     pub fn from_bytes(bytes: f64) -> Self { Self((bytes / 1048576.0).round()) }
     pub fn get(self) -> f64 { self.0 }
+    #[allow(dead_code)]
     pub fn is_low(self, threshold: f64) -> bool { self.0 < threshold }
 }
 impl fmt::Display for Mib {
@@ -94,6 +101,7 @@ impl fmt::Display for Mib {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Default)]
 pub struct Tokens(usize);
 impl Tokens {
+    #[allow(dead_code)]
     pub const fn new(v: usize) -> Self { Self(v) }
     pub fn from_f64(v: f64) -> Self { Self(v.max(0.0) as usize) }
     pub const fn get(self) -> usize { self.0 }
@@ -119,6 +127,7 @@ pub enum EngineState {
 
 impl EngineState {
     /// 从 /health 结果判定：None=端口不通，Some(loaded)=加载态或运行态。
+    #[allow(dead_code)]
     pub fn from_health(health: Option<bool>) -> Self {
         match health {
             None => Self::Stopped,
@@ -147,15 +156,6 @@ impl EngineState {
     }
 
     pub fn is_running(self) -> bool { matches!(self, Self::Running) }
-}
-
-// ---------------------------------------------------------------------------
-// 小工具：HTTP 写操作也归到错误类型，避免每处 map_err 重复。
-// ---------------------------------------------------------------------------
-
-/// 把 socket 写错误转成 BridgeError（保留 IO 上下文链）。
-pub fn write_all(stream: &mut TcpStream, bytes: &[u8]) -> Result<(), BridgeError> {
-    stream.write_all(bytes).map_err(BridgeError::Io)
 }
 
 #[cfg(test)]
@@ -194,5 +194,8 @@ mod tests {
         let e = BridgeError::Io(std::io::Error::other("x"));
         assert!(e.source().is_some());
         assert!(BridgeError::Invalid("x".into()).source().is_none());
+        let wrapped = Err::<(), _>(BridgeError::Io(std::io::Error::other("disk"))).context("读配置").unwrap_err();
+        assert!(wrapped.source().is_some());
+        assert!(wrapped.source().unwrap().source().is_some());
     }
 }

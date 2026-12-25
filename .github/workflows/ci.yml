@@ -42,15 +42,26 @@ jobs:
             done
           fi
           exit "$code"
+      - name: Panel HTML state-machine VM tests (8 cases, no GUI)
+        run: node bridge/scripts/verify-panel-html.mjs
 
   rust-bridge-check:
-    name: Rust bridge / cargo check (std-only)
+    name: Rust bridge / cargo test + isolated integration (std-only)
     runs-on: windows-latest
     defaults:
       run:
         shell: bash
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
       - uses: dtolnay/rust-toolchain@stable
-      - name: cargo check
+      - name: cargo check all targets
         run: cargo check --manifest-path bridge/rust-bridge/Cargo.toml --all-targets
+      - name: cargo test unit tests
+        run: cargo test --release --manifest-path bridge/rust-bridge/Cargo.toml --bin local-model-bridge-rs
+      - name: Build bridge and run 22 isolated API tests (fake engine, ports 18095/18780)
+        run: |
+          cargo build --release --manifest-path bridge/rust-bridge/Cargo.toml
+          node bridge/rust-bridge/tests/verify-api.mjs

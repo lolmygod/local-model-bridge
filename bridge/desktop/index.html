@@ -26,7 +26,7 @@
 
   .titlebar {
     height: 38px; display: flex; align-items: center; gap: 9px;
-    padding: 0 8px 0 14px; -webkit-app-region: drag;
+    padding: 0 8px 0 14px; -webkit-app-region: drag; app-region: drag;
     background: #0a0c10; border-bottom: 1px solid #1c222d;
   }
   .titlebar .mark { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex: none; }
@@ -38,20 +38,20 @@
   .t-state { font-size: 12.5px; color: var(--muted); }
   #stateText.ok { color: var(--green); }
   #stateText.loading { color: var(--amber); }
-  .mem-badge { font-size: 12px; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .mem-badge { font-size: 12.5px; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
   .mem-badge b { font-weight: 600; color: var(--text); }
-  .mem-badge.low b { color: var(--amber); }
-  #reqBadge { font-size: 12px; padding: 2px 9px; border-radius: 99px; border: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
+  .mem-badge.low b { font-size: inherit; color: var(--amber); }
+  #reqBadge { font-size: 12.5px; padding: 2px 9px; border-radius: 99px; border: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
   #reqBadge[data-lv="ok"] { color: #a0c95e; border-color: rgba(160,201,94,.35); }
   #reqBadge[data-lv="warn"] { color: var(--amber); border-color: rgba(244,185,66,.35); }
   .wbtn {
     width: 28px; height: 28px; border: 0; border-radius: 7px; background: transparent;
-    color: var(--muted); font-size: 14px; cursor: pointer; -webkit-app-region: no-drag;
+    color: var(--muted); font-size: 14px; cursor: pointer; -webkit-app-region: no-drag; app-region: no-drag;
   }
   .wbtn:hover { background: var(--card); color: var(--text); }
   .wbtn.close:hover { background: #45252a; color: #ffd8d3; }
+  body.browser-mode .wbtn { display: none; }
 
-  /* 官方 Basalt stats 页做主体：真正的表盘、蜂巢、曲线、大数字 */
   .stage { position: relative; flex: 1; background: #080a0e; }
   #official { width: 100%; height: 100%; border: 0; display: block; background: #080a0e; }
   .stage[data-on="false"] #official { display: none; }
@@ -76,7 +76,8 @@
   button.act:disabled { opacity: .36; cursor: default; }
   button.act.primary { background: rgba(255,156,66,.13); border-color: rgba(255,156,66,.45); color: #ffd9b5; }
   button.act.danger:hover:not(:disabled) { background: #2e2023; border-color: #5c353c; color: #ffdad5; }
-  .hint { font-size: 12px; color: var(--muted); }
+  .hint { font-size: 12.5px; color: var(--muted); }
+  .hint.err { color: #ffb4a2; }
   main { height: calc(100% - 38px); display: flex; flex-direction: column; }
 </style>
 </head>
@@ -96,7 +97,7 @@
 
 <main>
   <div class="stage" id="stage" data-on="false">
-    <iframe id="official" title="Basalt 官方表盘" sandbox="allow-scripts allow-same-origin"></iframe>
+    <iframe id="official" title="Basalt 官方表盘"></iframe>
     <div class="offline">
       <div class="big" id="offlineTitle">引擎未运行</div>
       <div class="sub" id="offlineSub">点下方「启动本地模型」，加载 Basalt 官方表盘</div>
@@ -118,7 +119,22 @@ const $ = (id) => document.getElementById(id);
 const busy = new Set();
 let harnessActive = false;
 let workbuddyOn = false;
-let officialLoadedAt = 0;
+let lastShownError = null;
+let startingBeganAt = 0;
+let prevShowLoading = false;
+
+// 三种宿主：① Rust WebView2 面板（nativeHttpPanel + 8798 token 端点）；
+//          ② 旧 Electron 壳（preload 注入 minimize/close）；
+//          ③ 普通浏览器打开桥 "/" 页面（隐藏本地窗口按钮，其余按钮走同源 API 全部可用）。
+const nativeHttp = !!(window.bridge && window.bridge.nativeHttpPanel);
+const legacyElectron = !nativeHttp && !!(window.bridge && window.bridge.minimize);
+if (!nativeHttp && !legacyElectron) document.body.classList.add('browser-mode');
+
+function setHint(text, isErr = false) {
+  const el = $('footHint');
+  el.textContent = text;
+  el.classList.toggle('err', !!isErr);
+}
 
 let base = location.origin;
 const baseReady = (async () => {
@@ -128,35 +144,89 @@ const baseReady = (async () => {
   } catch { /* 浏览器兜底：同源 */ }
 })();
 
-$('btnMin').onclick = () => window.bridge?.minimize();
-$('btnClose').onclick = () => window.bridge?.close();
+async function panelCmd(action) {
+  if (nativeHttp) {
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 3000);
+    try {
+      await fetch(`${window.bridge.panelControlBase}/${action}`, { method: 'POST', mode: 'no-cors', signal: ctl.signal });
+      return;
+    } catch { /* 8798 异常时回落 wry IPC */ }
+    finally { clearTimeout(timer); }
+    try { window.ipc?.postMessage(action); } catch {}
+    return;
+  }
+  if (legacyElectron) {
+    if (action === 'minimize') window.bridge.minimize();
+    else if (action === 'close') window.bridge.close();
+  }
+}
+
+$('btnMin').onclick = () => { void panelCmd('minimize'); };
+$('btnClose').onclick = () => {
+  $('official').src = 'about:blank';
+  void panelCmd('close');
+};
 
 const STATE_TEXT = { running: '运行中', loading: '正在加载', stopped: '已停止' };
 const ago = (sec) => (sec == null ? '' : sec < 60 ? `${sec} 秒前`
   : sec < 3600 ? `${Math.round(sec / 60)} 分钟前` : `${Math.round(sec / 3600)} 小时前`);
 
-function ensureOfficial(running) {
+let officialKey = null; // 当前已加载的 iframe 地址；running 期间绝不重复加载
+function ensureOfficial(running, engineUrl) {
   const stage = $('stage');
-  if (!running) { stage.dataset.on = 'false'; return; }
+  if (!running) {
+    stage.dataset.on = 'false';
+    if (officialKey !== null) {
+      officialKey = null;
+      $('official').src = 'about:blank';
+    }
+    return;
+  }
   stage.dataset.on = 'true';
-  const now = Date.now();
-  if (officialLoadedAt && now - officialLoadedAt < 30000) return;
-  officialLoadedAt = now;
-  $('official').src = `http://127.0.0.1:8095/?t=${now}`;
+  const target = engineUrl || 'http://127.0.0.1:8095/';
+  if (officialKey !== target) {
+    officialKey = target;
+    $('official').src = target;
+  }
 }
 
 function render(data) {
   const s = data.state;
-  $('stateBox').dataset.s = s;
-  $('stateText').textContent = STATE_TEXT[s] ?? s;
-  $('stateText').className = s === 'running' ? 'ok' : s === 'loading' ? 'loading' : '';
+  const serverStarting = data.starting === true;
+  const isStarting = serverStarting || s === 'loading';
+
+  if (isStarting && !startingBeganAt) startingBeganAt = Date.now();
+  if (!isStarting) startingBeganAt = 0;
+
+  const showLoading = isStarting && s !== 'running';
+  $('stateBox').dataset.s = s === 'running' ? 'running' : (showLoading ? 'loading' : 'stopped');
+  $('stateText').textContent = s === 'running' ? '运行中' : (showLoading ? '正在加载' : (STATE_TEXT[s] ?? s));
+  $('stateText').className = s === 'running' ? 'ok' : showLoading ? 'loading' : '';
   $('stateHint').textContent = [
-    data.pid ? `pid ${data.pid}` : '',
+    data.enginePid ? `引擎 pid ${data.enginePid}` : (data.enginePort ? `引擎 :${data.enginePort}` : ''),
     data.uptimeSec ? `${Math.floor(data.uptimeSec / 60)} 分` : '',
   ].filter(Boolean).join(' · ');
 
+  if (s === 'running') {
+    if (prevShowLoading || lastShownError !== null) setHint('本地模型已就绪');
+    lastShownError = null;
+  } else if (!showLoading && s === 'stopped' && data.lastError) {
+    if (lastShownError !== data.lastError) {
+      setHint(`启动失败：${data.lastError}`, true);
+      lastShownError = data.lastError;
+    }
+  } else if (showLoading) {
+    const sec = startingBeganAt ? Math.round((Date.now() - startingBeganAt) / 1000) : 0;
+    setHint(`正在加载模型权重… ${sec} 秒（可点停止取消）`);
+    lastShownError = null;
+  } else if (lastShownError !== null && s === 'stopped') {
+    lastShownError = null;
+  }
+  prevShowLoading = showLoading;
+
   const m = data.model ?? {};
-  $('titleModel').textContent = `/ ${m.id ?? data.profile ?? '—'}${m.context ? ` · ${m.context.toLocaleString()}` : ''}`;
+  $('titleModel').textContent = `/ ${m.id ?? data.profile ?? '—'}${m.context ? ` · ${Number(m.context).toLocaleString()}` : ''}`;
 
   const req = data.requests;
   const badge = $('reqBadge');
@@ -173,7 +243,6 @@ function render(data) {
     badge.dataset.lv = 'idle';
   }
 
-  // 剩余显存 / 物理内存：字节→GiB，读不到显示「—」而不是 0
   const gib = (v) => Number.isFinite(v) ? (v / 1024).toFixed(1) + 'G' : '—';
   const vr = data.vram ?? {};
   const rm = data.ram ?? {};
@@ -183,96 +252,112 @@ function render(data) {
   vf.classList.toggle('low', Number.isFinite(vr.freeMb) && vr.freeMb < 1024);
   rf.classList.toggle('low', Number.isFinite(rm.freeMb) && rm.freeMb < 2048);
 
-  ensureOfficial(s === 'running');
+  ensureOfficial(s === 'running', data.endpoints?.engine);
 
+  const locked = busy.size > 0;
   const h = data.harness ?? {};
   harnessActive = h.active === true;
   $('btnBindHarness').textContent = harnessActive ? '解绑 Harness' : '绑定 Harness';
-  $('btnBindHarness').disabled = busy.size > 0 || (h.available === false || s !== 'running');
+  $('btnBindHarness').disabled = locked || h.available === false || s !== 'running' || isStarting;
   $('btnBindHarness').title = harnessActive ? '还原 Harness 默认模型'
     : h.available === false ? '读不到 Harness patch（先启动一次 Harness 让它建 profile）'
-      : s !== 'running' ? '需要服务在跑' : '切到本地（要重开 Harness）';
+      : (s !== 'running' || isStarting) ? '需要模型运行中才能绑定' : '切到本地（要重开 Harness）';
 
   const wb = data.workbuddy ?? {};
   workbuddyOn = (wb.present ?? []).length > 0;
   $('btnWorkbuddy').textContent = workbuddyOn ? '移除 WorkBuddy' : '接入 WorkBuddy';
-  $('btnWorkbuddy').disabled = busy.size > 0;
-  $('btnWorkbuddy').title = workbuddyOn
-    ? `从 WorkBuddy 移除本地条目（当前 ${wb.total ?? 0} 条）；其它模型不受影响`
-    : '把本地模型写进 WorkBuddy 的模型列表（热加载，无需重启）';
+  $('btnWorkbuddy').disabled = locked || wb.available === false;
+  $('btnWorkbuddy').title = wb.available === false ? '读不到 WorkBuddy models.json，暂不操作'
+    : workbuddyOn ? `从 WorkBuddy 移除本地条目（当前 ${wb.total ?? 0} 条）；其它模型不受影响`
+      : '把本地模型写进 WorkBuddy 的模型列表（热加载，无需重启）';
 
-  const locked = busy.size > 0;
-  // 启动：运行中 / 加载中 / 动作进行中禁用（加载中重复点没意义）。
-  $('btnStart').disabled = locked || s === 'running' || s === 'loading';
-  // 停止：只有「已停止」或动作进行中才禁用。
-  // 加载中必须能点 —— 引擎加载卡住时这是用户唯一的取消手段。
-  $('btnStop').disabled = locked || s === 'stopped';
-  // 加载态文案区分于 stopped，别都显示「引擎未运行」
+  // 按钮态完全由服务端 state + starting 决定：启动失败（starting=false, state=stopped）下一拍立刻恢复可点
+  $('btnStart').disabled = locked || isStarting || s === 'running';
+  $('btnStop').disabled = locked || (!isStarting && s === 'stopped');
+
   const offline = $('offlineTitle');
-  if (offline) offline.textContent = s === 'loading' ? '权重加载中' : '引擎未运行';
+  if (offline) offline.textContent = showLoading ? '权重加载中' : '引擎未运行';
   const offlineSub = $('offlineSub');
-  if (offlineSub) offlineSub.textContent = s === 'loading'
+  if (offlineSub) offlineSub.textContent = showLoading
     ? '正在读权重，可点「停止并释放显存」取消' : '点下方「启动本地模型」，加载 Basalt 官方表盘';
 }
 
 const ACTION_IDS = ['btnStart', 'btnStop', 'btnBindHarness', 'btnWorkbuddy'];
-const lockAll = () => { for (const id of ACTION_IDS) $(id).disabled = true; };
+const lockAll = () => {
+  for (const id of ACTION_IDS) $(id).disabled = true;
+};
 
-/** 带超时的 fetch：桥被 kill / 请求悬挂时不会让 busy 永远锁住按钮。 */
+/** 带超时的 fetch：任何 Promise 都有 finally 释放锁，不会让 busy 永久锁死按钮。 */
 async function fetchJSON(path, init, timeoutMs) {
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), timeoutMs);
   try {
     const res = await fetch(`${base}${path}`, { ...init, signal: ctl.signal });
-    return await res.json();
+    const body = await res.json();
+    if (path === '/api/status' && !res.ok) throw new Error(`HTTP ${res.status}`);
+    return body;
   } finally {
     clearTimeout(timer);
   }
 }
 
 async function action(kind) {
-  busy.add(kind); lockAll();
+  if (busy.size > 0) return;
+  busy.add(kind);
+  lockAll();
+  // 绑定后端 30s 超时，前端等 35s 拿真实回执；启停后端各自立即返回/最多 10s 清理，前端等 18s
+  const timeout = kind.startsWith('bind') || kind.startsWith('unbind') ? 35000 : 18000;
   try {
     await baseReady;
-    // 启停最长等 8 秒（引擎就绪在服务端同步等），状态轮询 5 秒。
-    const body = await fetchJSON(`/api/${kind}`, { method: 'POST' }, 8000);
+    const body = await fetchJSON(`/api/${kind}`, { method: 'POST' }, timeout);
     const lines = (body.lines ?? []).join(' ');
-    $('footHint').textContent = lines || (body.ok ? `${kind} 完成` : `${kind} 未成功`);
+    setHint(lines || (body.ok ? `${kind} 完成` : `${kind} 未成功`), body.ok === false);
+    lastShownError = null;
   } catch (e) {
-    const why = e.name === 'AbortError' ? '超时，请重试或点停止'
-      : e.message === 'Failed to fetch' ? '控制面不可达：桥未运行，请双击桌面 LocalModelBridge.exe'
-        : e.message;
-    $('footHint').textContent = `${kind} 失败：${why}`;
+    const why = e.name === 'AbortError' ? '等待回执超时（可观察状态栏自动刷新）'
+      : e.message === 'Failed to fetch' ? '控制面不可达：桥未运行（重新双击面板会自动拉桥）' : e.message;
+    setHint(`${kind} 失败：${why}`, true);
   } finally {
-    busy.delete(kind); tick();
+    busy.delete(kind);
+    await tick();
   }
 }
 
-$('btnStart').onclick = () => action('start');
-$('btnStop').onclick = () => { officialLoadedAt = 0; $('official').src = ''; action('stop'); };
-$('btnBindHarness').onclick = () => action(harnessActive ? 'unbind' : 'bind');
-$('btnWorkbuddy').onclick = () => action(workbuddyOn ? 'unbind-workbuddy' : 'bind-workbuddy');
+$('btnStart').onclick = () => { void action('start'); };
+$('btnStop').onclick = () => {
+  $('official').src = 'about:blank';
+  officialKey = null;
+  void action('stop');
+};
+$('btnBindHarness').onclick = () => { void action(harnessActive ? 'unbind' : 'bind'); };
+$('btnWorkbuddy').onclick = () => { void action(workbuddyOn ? 'unbind-workbuddy' : 'bind-workbuddy'); };
 
 let ticking = false;
+let shown = false;
 async function tick() {
   if (ticking) return;
   ticking = true;
   try {
     await baseReady;
     render(await fetchJSON('/api/status', { cache: 'no-store' }, 5000));
+    if (!shown) {
+      shown = true;
+      void panelCmd('show');
+    }
   } catch (e) {
-    // 桥进程被回收/未启动：窗口每 2 秒自动重试，桥一起来就自愈，不必重开窗口。
     $('stateText').textContent = '等待重连';
     $('stateText').className = '';
     $('stateBox').dataset.s = 'stopped';
     $('stateHint').textContent = '';
     const ot = $('offlineTitle'), os = $('offlineSub');
     if (ot) ot.textContent = '控制面不可达';
-    if (os) os.textContent = '桥未运行 · 每 2 秒自动重试，或双击桌面 LocalModelBridge.exe 重新启动';
-    // bridge 失联时把 busy 清空，否则按钮会永久灰着
-    busy.clear();
-    $('btnStart').disabled = false;
+    if (os) os.textContent = nativeHttp ? '桥未运行 · 面板看门狗正在自动拉起，恢复后自动刷新' : '桥未运行 · 每 2 秒自动重试（浏览器模式）';
+    // 不在轮询 catch 里清 busy：正在跑的绑定/启停动作由它自己的 catch/finally 负责清。
+    // 桥不可达时启动按钮禁用（点了必失败），看门狗拉起后下一拍 tick 自动恢复可点。
+    $('btnStart').disabled = true;
     $('btnStop').disabled = true;
+    $('btnBindHarness').disabled = true;
+    $('btnWorkbuddy').disabled = true;
   } finally { ticking = false; }
 }
 

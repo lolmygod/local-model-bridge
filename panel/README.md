@@ -16,6 +16,28 @@
 | `logs/panel-rs-shot.png` | 实测截图：面板渲染 1:1（早期自动拉桥版）|
 | `logs/panel-no-border-final.png` | 最终无边框版截图（PrintWindow 抓，边缘像素验证无白框）|
 
+## 2026-12-23 审计修复后的当前形态（以此节为准）
+
+- **唯一 HTML**：真相源是 `E:\local-model-bridge\desktop\index.html`（桥 `/` 发它）；`build.rs` 每次构建从该文件复制到 `OUT_DIR/panel.html` 内嵌进 exe，不再手工同步两份。`src/panel.html` 只是仓库留档副本。
+- **单一配置与端口**：自动拉桥和 `control_port` 都读 `E:\local-model-bridge\rust-bridge\prod.config.json`（8780），不读另一份 `bridge.config.json` 猜端口；传给桥的 `PATH` 拼真实环境变量值（修掉字面 `%PATH%` 不展开）。
+- **按钮与状态**：`/api/status` 新增 `starting`、`lastError`、`endpoints.engine`。启动按钮与底部提示直接跟服务端状态走——启动失败下一拍立即恢复可点并显示具体 `lastError`，不再有 120 秒本地假超时锁死；`starting=true` 但端口还没监听时「停止」保持可点取消。绑定动作前端等 35s（大于后端 30s 超时），状态轮询瞬时失败不再误清进行中的 `busy`。
+- **iframe 不重载闪烁**：只在进入 `running` 时加载一次官方表盘，URL 取 `endpoints.engine`（不写死 8095），不再每 30 秒整页重载（真机跨 30 秒边界实测额外 `load` 事件 **0** 次）。
+- **8798 本地控制端点加固**：改用启动时随机 token 路径（`http://127.0.0.1:8798/<token>/close|minimize|show|activate`），只接受 `POST` 精确路径，不带 `Access-Control-Allow-Origin`，设 1.5s 读写超时并按连接独立线程处理（上限 16）。实测：无 token / GET / 路径里含 `/close` 子串的请求全部 404；一个半开慢连接挂着时 `minimize` 延迟 **1507ms → 1ms**。
+- **二次双击唤起前台**：token 写入 `state/webview2-panel/panel-token.txt`；单实例锁被占用时，第二实例读取 token 调 `/activate` 再退出。实测窗口最小化后再次双击桌面 `LocalModelBridge.lnk`，原进程恢复显示（`IsIconic 1→0`）且进程数保持 1。
+- **其它**：删去每次启动写 3+ 次的 `panel-border-diag.log` 诊断残留；`OpenPath` 改用 `explorer.exe` 不再经 `cmd /C start`；8798 异常时前端兜底 wry IPC。
+- **当前部署**：`LocalModelBridge-RS.exe` 920,064 B（与 `target/release/local-model-bridge-panel.exe` SHA-256 一致），桌面仍只有一个 `LocalModelBridge.lnk` 快捷方式指向它。
+
+验收记录：隔离桥集成 **20/20**、面板 HTML VM **6/6**、桥单测 **20/20**、真机端到端 **13/13**（含真模型推理、`smoke.mjs` 23/23、桥重启后停止未跟踪引擎、显存回基线）。截图 `logs/audit-fixed-{stopped,running,after-stop}.png`。可重复执行的回归脚本已放进桥仓库：`rust-bridge/tests/verify-api.mjs` 与 `scripts/verify-panel-html.mjs`。
+
+## 2026-12-26 秒开与看门狗更新
+
+- **秒开窗口**：不再在主线程同步等 `ensure_bridge`（旧最坏 6 秒无窗口），先建窗立即显示、后台线程拉桥；实测窗口 **522ms** 可见。
+- **桥看门狗**：每 3s 以 HTTP `GET /health` 返回 200 判活（裸 TCP connect 会误判），连续 2 拍失败自动拉起桥进程；60s 内最多自动拉 4 次防风暴；**只拉桥，绝不拉模型**。设 `LMB_PANEL_WATCHDOG=0` 可关闭看门狗只保留首拉。
+- **stderr 落盘**：面板拉起的桥 stdout/stderr 写入 `rust-bridge/logs/bridge-stderr.log`（本次实测靠它一眼定位了 18780 端口 10048 占用问题）。
+- **严格 200 校验与日志轮转**：`post_local_control` 只认 `HTTP/1.1 200`；`panel-rs.log` 超 2 MiB 轮转。
+- 前端状态栏显示真实 `enginePid`（内核表查出的监听进程），桥断连时启动按钮禁用且看门狗提示、恢复自动可点。
+- 隔离回归新增面板行为测试 T1–T5（5/5）与 VM P7–P8（8/8），真机 E1–E7 全过。
+
 ## 怎么跑
 
 双击 `LocalModelBridge-RS.exe` 即可。它：

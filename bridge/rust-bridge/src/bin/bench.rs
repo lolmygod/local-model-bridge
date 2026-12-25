@@ -2,6 +2,8 @@
 //! 运行：cargo run --release --bin bench
 //! 样本：../_rust/metrics-sample.json（真实引擎 /metrics，约 14 KB）。
 
+#![allow(dead_code)]
+
 #[path = "../config.rs"]
 mod config;
 #[path = "../binding.rs"]
@@ -10,6 +12,8 @@ mod binding;
 mod json;
 #[path = "../http.rs"]
 mod http;
+#[path = "../syswin.rs"]
+mod syswin;
 #[path = "../state.rs"]
 mod state;
 #[path = "../types.rs"]

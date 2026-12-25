@@ -1,58 +1,110 @@
-//! 状态：从引擎 /health 与 /metrics 现读，拼成 Node 桥的契约形状。
-//! 本层不重算速度：所有读数都来自引擎自报字段，只做单位换算与字段搬运。
+//! 状态：从引擎 /health 与 /metrics 现读，拼成桥与面板的契约形状。
+//! 原则：读数优先取引擎自报值；/metrics 瞬时抖动时回落上次成功值，不让界面数字闪「—」。
 
 use crate::binding::BindingState;
 use crate::config::Config;
 use crate::http;
 use crate::json::{self, Json};
 use crate::types::{EngineState, Mib, Tokens};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-/// 引擎没起时 /metrics 必然超时：1.5 s × 多次会让 /api/status 慢到 4.5 s。
-/// 600 ms 足够引擎活着时取回，失败时快速回落。
-const UP_TIMEOUT: Duration = Duration::from_millis(600);
+const HEALTH_TIMEOUT: Duration = Duration::from_millis(600);
+const METRICS_TIMEOUT: Duration = Duration::from_millis(1200);
 const CACHE_TTL: Duration = Duration::from_secs(1);
 
-/// metrics 缓存归属 App（不是全局 static）：进程内只有一个配置，缓存随 App 生命周期。
-pub struct MetricsCache(Mutex<Option<(Instant, Json)>>);
+struct CacheInner {
+    last_try: Option<Instant>,
+    value: Option<Json>,
+    refreshing: bool,
+}
+
+/// metrics 缓存归属 App；缓存窗口内不重复拉取，拉取失败保留上次成功值（Node engine-metrics.mjs 同语义）。
+pub struct MetricsCache(Mutex<CacheInner>);
+
+fn lock_unpoison<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 impl MetricsCache {
-    pub fn new() -> Self { Self(Mutex::new(None)) }
+    pub fn new() -> Self {
+        Self(Mutex::new(CacheInner { last_try: None, value: None, refreshing: false }))
+    }
 
-    fn metrics(&self, cfg: &Config) -> Option<Json> {
-        if let Ok(guard) = self.0.lock() {
-            if let Some((at, value)) = guard.as_ref() {
-                if at.elapsed() < CACHE_TTL { return Some(value.clone()); }
+    pub fn metrics(&self, cfg: &Config) -> Option<Json> {
+        {
+            let mut g = lock_unpoison(&self.0);
+            if let Some(at) = g.last_try {
+                if at.elapsed() < CACHE_TTL { return g.value.clone(); }
             }
+            // single-flight：已有线程在拉取 /metrics 时，其余并发请求直接吃上次成功值，
+            // 不并发打上游 stats 接口、也不互相阻塞网络超时。
+            if g.refreshing { return g.value.clone(); }
+            g.refreshing = true;
         }
-        let value = http::get_json("127.0.0.1", cfg.serve.port.get(), "/metrics", UP_TIMEOUT).ok()?;
-        if let Ok(mut guard) = self.0.lock() {
-            *guard = Some((Instant::now(), value.clone()));
-        }
-        Some(value)
+        // 网络请求在锁外做，避免持锁阻塞
+        let fetched = http::get_json("127.0.0.1", cfg.serve.port.get(), "/metrics", METRICS_TIMEOUT).ok();
+        let mut g = lock_unpoison(&self.0);
+        g.refreshing = false;
+        g.last_try = Some(Instant::now());
+        if let Some(v) = fetched { g.value = Some(v); }
+        g.value.clone()
     }
 }
 
-/// 读不到就给 null（界面显示「—」），绝不能给 0 —— 0 会被读成「实测为零」。
-/// 泛型同时接受 f64 与 Option<f64>，避免每个调用点都包 Some()。
 trait Numish { fn into_opt(self) -> Option<f64>; }
 impl Numish for f64 { fn into_opt(self) -> Option<f64> { Some(self) } }
 impl Numish for Option<f64> { fn into_opt(self) -> Option<f64> { self } }
 fn num<V: Numish>(v: V) -> Json { json::num_opt(v.into_opt()) }
 
-/// 引擎是否真的能服务：/health.loaded == true（Node 桥同一判据）。
-pub fn engine_ready(cfg: &Config) -> bool {
-    engine_state(cfg).is_running()
+/// 由 /health HTTP 状态 + body 判三态（纯函数，可单测）：
+/// - loaded=true → Running；loaded=false → Loading；
+/// - 503 starting/loading（或任何 503 临时不可用）→ Loading，绝不能当成 Stopped 去重拉引擎。
+pub fn engine_state_from_probe(http_status: u16, loaded: Option<bool>, status_str: Option<&str>) -> EngineState {
+    match loaded {
+        Some(true) => return EngineState::Running,
+        Some(false) => return EngineState::Loading,
+        None => {}
+    }
+    match http_status {
+        503 => EngineState::Loading,
+        200 if matches!(status_str, Some("starting") | Some("loading")) => EngineState::Loading,
+        _ => EngineState::Stopped,
+    }
 }
 
-/// 引擎三态：一次探测，enum 表达，杜绝字符串比较散落。
-pub fn engine_state(cfg: &Config) -> EngineState {
-    let health = http::get_json("127.0.0.1", cfg.serve.port.get(), "/health", UP_TIMEOUT).ok();
-    EngineState::from_health(health.as_ref().and_then(|j| j.bool("loaded")))
+fn probe_health(cfg: &Config) -> (EngineState, Option<Json>) {
+    // 内核监听表短路：无人监听引擎端口时 100% 为 Stopped，直接返回，绝不发起 TCP connect。
+    // 实测收益：本机开着加速器/WFP 过滤时，对未监听端口 connect 会被静默丢 SYN 卡满 600ms 超时；
+    // 短路后 stopped 状态探测 <2ms，避免面板轮询与看门狗误判。
+    if let Some(pids) = crate::syswin::listening_pids(cfg.serve.port.get()) {
+        if pids.is_empty() { return (EngineState::Stopped, None); }
+    }
+    match http::get_json_response("127.0.0.1", cfg.serve.port.get(), "/health", HEALTH_TIMEOUT) {
+        Ok((code, j)) => {
+            let loaded = j.as_ref().and_then(|h| h.bool("loaded"));
+            let st = j.as_ref().and_then(|h| h.str("status"));
+            (engine_state_from_probe(code, loaded, st), j)
+        }
+        Err(_) => (EngineState::Stopped, None),
+    }
 }
 
-/// 把引擎 /metrics 的原始值拼成面板要的 engine 形状（纯函数，可单测）。
+pub fn engine_state(cfg: &Config) -> EngineState { probe_health(cfg).0 }
+pub fn engine_ready(cfg: &Config) -> bool { engine_state(cfg).is_running() }
+
+/// Basalt 实测上下文在 /health 顶层 max_context（model 是字符串），兼容 model.context_size 与 /metrics.engine.max_context。
+pub fn measured_context(upstream: Option<&Json>, metrics: Option<&Json>, fallback: Tokens) -> (Tokens, bool) {
+    let found = upstream.and_then(|h| h.num("max_context"))
+        .or_else(|| upstream.and_then(|h| h.get_path(&["model", "context_size"]).and_then(Json::as_f64)))
+        .or_else(|| metrics.and_then(|m| m.get("engine").and_then(|e| e.num("max_context"))))
+        .filter(|v| v.is_finite() && *v > 0.0);
+    match found {
+        Some(v) => { let t = Tokens::from_f64(v); (t, t != fallback) }
+        None => (fallback, false),
+    }
+}
+
 pub fn engine_shape(raw: &Json) -> Json {
     let null = Json::Null;
     let live = raw.get("live").unwrap_or(&null);
@@ -69,7 +121,8 @@ pub fn engine_shape(raw: &Json) -> Json {
     let source = if best_prefill.is_some() { "best" } else if last_prefill.is_some() { "last" } else { "live" };
 
     let spark = raw.get("history").and_then(|h| h.get("tok_s")).and_then(Json::as_array)
-        .map(|a| a.iter().filter_map(Json::as_f64).collect::<Vec<_>>()).unwrap_or_default();
+        .map(|a| a.iter().skip(a.len().saturating_sub(60)).map(|v| num(v.as_f64())).collect::<Vec<_>>())
+        .unwrap_or_default();
     let slots = engine.num("expert_slots");
     let total = engine.num("expert_total");
     let spill = slots.zip(total).filter(|(_, t)| *t > 0.0).map(|(s, t)| ((t - s) / t) * 100.0);
@@ -84,7 +137,7 @@ pub fn engine_shape(raw: &Json) -> Json {
         ("promptMs", num(last.num("prompt_ms"))),
         ("outputTokens", num(last.num("output_tokens"))),
         ("promptTokens", num(last.num("prompt_tokens"))),
-        ("finish", Json::Str(last.str("finish").unwrap_or("").to_string())),
+        ("finish", last.str("finish").map(|s| Json::Str(s.into())).unwrap_or(Json::Null)),
         ("hitRate", num(last.num("hit_rate").map(|v| v * 100.0))),
         ("ssdShare", num(last.num("ssd_share").map(|v| v * 100.0))),
         ("draftRate", num(draft_rate)),
@@ -96,7 +149,7 @@ pub fn engine_shape(raw: &Json) -> Json {
         ("tokSBest", num(best.get("decode").and_then(|d| d.num("tok_s")))),
         ("prefillTokS", num(prefill)),
         ("prefillSource", Json::Str(source.into())),
-        ("spark", Json::Arr(spark.into_iter().map(Json::Num).collect())),
+        ("spark", Json::Arr(spark)),
         ("last", last_json),
         ("experts", json::obj(vec![
             ("slots", num(slots)),
@@ -107,7 +160,7 @@ pub fn engine_shape(raw: &Json) -> Json {
         ("kv", json::obj(vec![
             ("cells", num(engine.num("context"))),
             ("resident", num(engine.num("kv_resident"))),
-            ("dtype", Json::Str(engine.str("kv").unwrap_or("").to_string())),
+            ("dtype", engine.str("kv").map(|s| Json::Str(s.into())).unwrap_or(Json::Null)),
             ("freeMib", num(engine.num("vram_free_mib"))),
         ])),
         ("spec", num(engine.num("spec"))),
@@ -127,39 +180,34 @@ pub fn engine_shape(raw: &Json) -> Json {
     ])
 }
 
-/// /health 契约（推理客户端、面板共用）。
 pub fn health_of(cfg: &Config, requests: u64, cache: &MetricsCache) -> Json {
-    let upstream = http::get_json("127.0.0.1", cfg.serve.port.get(), "/health", UP_TIMEOUT).ok();
-    // 三态判据用 EngineState enum 表达：Stopped=端口不通、Loading=未 loaded、Running=可服务。
-    // 杜绝「端口不通也被当成 loading、启动按钮永久灰」那类 bug 再次发生。
-    let state = EngineState::from_health(upstream.as_ref().and_then(|j| j.bool("loaded")));
-    let context = upstream.as_ref().and_then(|j| j.get("model"))
-        .and_then(|m| m.num("context_size").or_else(|| m.num("context")))
-        .map(Tokens::from_f64).unwrap_or(cfg.context);
+    let (engine_state, upstream) = probe_health(cfg);
+    // 引擎停了不读旧 metrics：避免把上一个引擎进程的速度残留在面板上
+    let metrics = if engine_state != EngineState::Stopped { cache.metrics(cfg) } else { None };
 
-    // 显存优先取引擎 /health.vram；没有才回落 /metrics（此时才读，避免无谓请求）
+    let (context, downgraded) = measured_context(upstream.as_ref(), metrics.as_ref(), cfg.context);
+
     let vram = upstream.as_ref().and_then(|j| j.get("vram").cloned())
+        .filter(|v| matches!(v, Json::Obj(_)))
         .or_else(|| {
-            let m = cache.metrics(cfg)?;
+            let m = metrics.as_ref()?;
             let gpu = m.get("hardware").and_then(|h| h.get("gpus")).and_then(Json::as_array)?.first()?;
-            // /metrics 字段名是 mem_used / mem_total（字节），不是 memory_*
             let used = gpu.num("mem_used");
             let total = gpu.num("mem_total");
             Some(json::obj(vec![
                 ("usedMb", num(used.map(|v| Mib::from_bytes(v).get()))),
                 ("totalMb", num(total.map(|v| Mib::from_bytes(v).get()))),
-                ("freeMb", num(used.zip(total).map(|(u, t)| Mib::from_bytes(t - u).get()))),
+                ("freeMb", num(used.zip(total).map(|(u, t)| Mib::from_bytes((t - u).max(0.0)).get()))),
             ]))
         })
         .unwrap_or_else(|| json::obj(vec![
             ("usedMb", Json::Null), ("totalMb", Json::Null), ("freeMb", Json::Null),
         ]));
 
-    // engine 只读一次：缓存命中后两次调用会用同一份，这里显式复用
-    let engine = cache.metrics(cfg).as_ref().map(engine_shape).unwrap_or(Json::Null);
+    let engine = metrics.as_ref().map(engine_shape).unwrap_or(Json::Null);
 
     json::obj(vec![
-        ("status", Json::Str(state.as_status().into())),
+        ("status", Json::Str(engine_state.as_status().into())),
         ("profile", Json::Str(cfg.profile.clone())),
         ("model", json::obj(vec![
             ("id", Json::Str(cfg.model_id.clone())),
@@ -167,7 +215,7 @@ pub fn health_of(cfg: &Config, requests: u64, cache: &MetricsCache) -> Json {
             ("backend", Json::Str("external".into())),
             ("contextSize", num(context.get() as f64)),
             ("requestedContext", num(cfg.context.get() as f64)),
-            ("contextDowngraded", Json::Bool(context < cfg.context)),
+            ("contextDowngraded", Json::Bool(downgraded)),
             ("pool", Json::Null),
             ("quota", Json::Null),
         ])),
@@ -183,7 +231,8 @@ pub fn health_of(cfg: &Config, requests: u64, cache: &MetricsCache) -> Json {
             ("lastModel", Json::Null),
         ])),
         ("tools", json::obj(vec![
-            ("mode", Json::Str("passthrough".into())),
+            ("mode", Json::Str(cfg.tools_mode.clone())),
+            ("keep", Json::Arr(cfg.keep.iter().map(|s| Json::Str(s.clone())).collect())),
             ("deny", Json::Arr(cfg.deny.iter().map(|s| Json::Str(s.clone())).collect())),
         ])),
         ("sampling", json::obj(vec![("maxTokens", num(cfg.max_tokens.get() as f64))])),
@@ -192,52 +241,62 @@ pub fn health_of(cfg: &Config, requests: u64, cache: &MetricsCache) -> Json {
     ])
 }
 
-/// 桌面面板 /api/status 契约（字段集与 Node 的 payloadOf 一致）。
-/// runtime: (桥 pid, 桥运行秒数, 最近请求适龄秒, 最近请求 model)；对齐 Node 桥的
-/// inspect.payloadOf —— pid/uptime 是桥进程的，请求新鲜度来自 proxy.stats。
+/// 面板 /api/status 运行时信息（避免位置参数越传越长的裸元组）。
+pub struct StatusRuntime {
+    pub bridge_pid: u32,
+    pub bridge_uptime_sec: u64,
+    pub age_sec: Option<u64>,
+    pub last_model: Option<String>,
+    pub starting: bool,
+    pub last_error: Option<String>,
+    /// 真实监听引擎端口的进程 PID（内核表直读），引擎未运行时 None。
+    pub engine_pid: Option<u32>,
+}
+
 pub fn panel_status_of(
     cfg: &Config,
     requests: u64,
     cache: &MetricsCache,
-    runtime: (u32, u64, Option<u64>, Option<&str>),
+    runtime: StatusRuntime,
 ) -> Json {
     let h = health_of(cfg, requests, cache);
     let null = Json::Null;
     let model = h.get("model").unwrap_or(&null);
     let binding = BindingState::read(cfg);
-    // 引擎 /health 说 "ok"，界面契约说 "running" —— 不映射启动按钮不会禁用
     let engine_state = EngineState::from_health_json(h.str("status"));
-    let (pid, uptime_sec, age_sec, last_model) = runtime;
-    // 请求对象：total 用实测计数，ageSec/lastModel 补上（原版 proxy.stats 有这三个字段，
-    // 面板 render 读 req.ageSec 显示「最近 N 秒前」——缺了就永远空白）。
+    let StatusRuntime { bridge_pid, bridge_uptime_sec, age_sec, last_model, starting, last_error, engine_pid } = runtime;
+
     let requests_json = json::obj(vec![
         ("total", num(requests as f64)),
         ("ageSec", num(age_sec.map(|v| v as f64))),
         ("lastAt", Json::Null),
-        ("lastModel", last_model.map(|m| Json::Str(m.into())).unwrap_or(Json::Null)),
+        ("lastModel", last_model.map(Json::Str).unwrap_or(Json::Null)),
     ]);
     json::obj(vec![
         ("state", Json::Str(engine_state.as_panel().into())),
+        ("starting", Json::Bool(starting)),
+        ("lastError", last_error.map(Json::Str).unwrap_or(Json::Null)),
         ("profile", Json::Str(cfg.profile.clone())),
         ("modelKind", Json::Str("external".into())),
         ("profiles", Json::Arr(vec![json::obj(vec![
             ("name", Json::Str(cfg.profile.clone())),
             ("label", Json::Str(cfg.model_id.clone())),
         ])])),
-        ("pid", Json::Num(pid as f64)),
-        ("uptimeSec", Json::Num(uptime_sec as f64)),
+        ("pid", Json::Num(bridge_pid as f64)),
+        ("enginePid", engine_pid.map(|p| Json::Num(p as f64)).unwrap_or(Json::Null)),
+        ("enginePort", Json::Num(cfg.serve.port.get() as f64)),
+        ("uptimeSec", Json::Num(bridge_uptime_sec as f64)),
         ("pending", num(0.0)),
         ("advisory", Json::Null),
         ("vram", h.get("vram").cloned().unwrap_or(Json::Null)),
         ("ram", {
-            // 剩余物理内存：从 engine.ram 的 used/total 现算，读不到给 null（显示「—」）
             let er = h.get_path(&["engine", "ram"]);
             let used = er.and_then(|r| r.num("usedMb"));
             let total = er.and_then(|r| r.num("totalMb"));
             json::obj(vec![
                 ("usedMb", num(used)),
                 ("totalMb", num(total)),
-                ("freeMb", num(used.zip(total).map(|(u, t)| t - u))),
+                ("freeMb", num(used.zip(total).map(|(u, t)| (t - u).max(0.0)))),
             ])
         }),
         ("requests", requests_json),
@@ -247,7 +306,7 @@ pub fn panel_status_of(
             ("file", Json::Str(cfg.model_path.clone())),
             ("context", model.get("contextSize").cloned().unwrap_or(Json::Null)),
             ("contextConfigured", num(cfg.context.get() as f64)),
-            ("contextDowngraded", Json::Bool(false)),
+            ("contextDowngraded", model.get("contextDowngraded").cloned().unwrap_or(Json::Bool(false))),
             ("backend", Json::Str("external".into())),
             ("pool", Json::Null),
             ("quota", Json::Null),
@@ -258,6 +317,7 @@ pub fn panel_status_of(
         ("workbuddy", binding.workbuddy_json()),
         ("endpoints", json::obj(vec![
             ("inference", Json::Str(format!("http://{}:{}/v1", cfg.server_host, cfg.server_port))),
+            ("engine", Json::Str(format!("http://127.0.0.1:{}/", cfg.serve.port.get()))),
         ])),
     ])
 }
@@ -269,9 +329,25 @@ mod tests {
     #[test]
     fn engine_shape_null_safe() {
         let j = engine_shape(&Json::Obj(vec![]));
-        // 空 metrics 不 panic，字段给 null 而不是 0
         assert_eq!(j.get("tokS"), Some(&Json::Null));
         assert!(j.get("experts").is_some());
         assert!(j.get("kv").is_some());
+    }
+
+    #[test]
+    fn probe_states_cover_503_starting() {
+        assert_eq!(engine_state_from_probe(0, None, None), EngineState::Stopped);
+        assert_eq!(engine_state_from_probe(503, None, Some("starting")), EngineState::Loading);
+        assert_eq!(engine_state_from_probe(503, None, None), EngineState::Loading);
+        assert_eq!(engine_state_from_probe(200, Some(false), None), EngineState::Loading);
+        assert_eq!(engine_state_from_probe(200, Some(true), Some("ok")), EngineState::Running);
+    }
+
+    #[test]
+    fn context_reads_top_level_max_context() {
+        let h = json::parse(r#"{"max_context":131072,"model":"qwen4-35b-a3b","loaded":true}"#).unwrap();
+        let (ctx, down) = measured_context(Some(&h), None, Tokens::new(196608));
+        assert_eq!(ctx.get(), 131072);
+        assert!(down);
     }
 }

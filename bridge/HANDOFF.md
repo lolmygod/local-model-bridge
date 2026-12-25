@@ -4,8 +4,61 @@
 > 本文件讲「现在什么状态、改哪里、下一步干什么」。**
 > 当日的逐轮排查史在 `docs/历史记录-2026-10-22.md`（有取证价值，但结论以本文件与 README 为准）。
 >
-> 项目根 `E:\local-model-bridge\`｜用户入口：双击桌面 `LocalModelBridge.exe` → 点「启动本地模型」
+> 项目根 `E:\local-model-bridge\`｜用户入口：双击桌面 `LocalModelBridge.lnk`（指向 `E:\WorkBuddy-Files\local-model-bridge-panel\LocalModelBridge-RS.exe`）→ 点「启动本地模型」
 > → **完全退出并重开 DeepSeek Harness**（它只在启动时读一次配置）。
+
+## 0.18 2026-12-26 兼容层与桌面启停 Rust 深度优化（两轮全量检查 + 真机验收）
+
+**生产已部署**：桥 `rust-bridge/target/release/local-model-bridge-rs.exe`、桌面 `E:\WorkBuddy-Files\local-model-bridge-panel\LocalModelBridge-RS.exe`（均纯 Rust，零新第三方 crate）。
+**改前备份**：`_backup/20261226-pre-rust-opt/`（含 exe/源码与 SHA-256 清单）与面板同名 `_backup` 目录。
+
+**修了哪些真问题（全部有实测证据）**：
+1. **新增 `rust-bridge/src/syswin.rs`（原生 Win32 内核查询，零 crate 依赖）**：
+   - `iphlpapi.dll GetExtendedTcpTable` 直读内核 TCP 监听表替代高频 `netstat -ano` 子进程；
+   - ToolHelp32 快照替代 `tasklist` 统计 worker 进程数；
+   - API 失败自动回落原 netstat/tasklist 命令行。启停清理循环不再反复创建外部命令进程。
+2. **根治病灶级性能问题：stopped 状态探测从 868ms → 1–2ms**：
+   - 真机实测发现：本机开加速器（WFP 网络过滤层）时，对**未监听端口**发 TCP connect（含 `connect_timeout`）会被静默丢 SYN，卡满超时（实测阻塞 connect 2.04s、connect_timeout 600ms）。
+   - 引擎未运行时 `/health` 每次卡 600ms、`/api/status` 叠加端口检查卡 868ms，导致面板轮询迟钝、看门狗 600ms 超时抖动误判。
+   - 修法：`probe_health` 与 `tcp_connectable` 先查内核监听表，无人监听即 100% Stopped 直接短路返回，**不发 TCP connect**；有监听才走 HTTP `/health`。端口释放判断不再受 TIME_WAIT / SYN 丢弃影响。
+3. **启动超时清理竞态根除**：原 `watch_start_loop` 超时清理在 `drop(op_lock)` **之后**才 taskkill，用户紧接重点「启动」时旧清理会误杀新拉起的引擎。改为**全程持 `op_lock` 清理完再放锁**。
+4. **急停防饿死**：原超 96 连接直接 503（包括 `/api/stop`）。改为软上限 96 外走 3s 短读头超时降级通道照常处理、硬上限 192 才拒连；110 个半开慢连接洪峰下 status/stop 实测仍 200 正常。
+5. **`/metrics` single-flight**：`MetricsCache` 加 `refreshing` 标记，并发轮询同时最多只有 1 个上游 metrics 请求在飞，其余直接吃缓存；引擎 stopped 时不读旧 metrics。
+6. **`/api/status` 新增 `enginePid`（真实监听引擎端口的进程 PID，内核表直读）与 `enginePort`**：不再让前端拿桥 PID 冒充引擎 PID；新增慢请求（≥300ms 非推理）日志便于诊断。
+7. **桌面面板秒开 + 看门狗自愈**：
+   - 原 `ensure_bridge` 在主线程同步阻塞最多 3s 才建窗、再固定 3s 后 Show（最坏 6s 无窗口）。改为先建窗立即显示（WebView 深色背景不闪白），后台线程异步拉桥；8798 控制端点与 token 建窗后即就绪。
+   - 新增**桥看门狗**（`LMB_PANEL_WATCHDOG=0` 可关）：每 3s 用 **HTTP GET /health 200**（不再是裸 TCP connect）判活，连续 2 拍失败自动拉起桥进程；60s 窗口内最多自动拉起 4 次限频。**只拉桥进程，绝不主动拉起模型引擎**。
+   - 面板 spawn 桥时把 stdout/stderr 落盘到 `rust-bridge/logs/bridge-stderr.log`（修 GUI 拉子进程报错无影无踪的问题）；`post_local_control` 严格校验 HTTP 200（不再只看收到字节）；面板日志加 2 MiB 轮转。
+   - 前端 `desktop/index.html`：状态栏显示真实引擎 PID / 端口号；桥不可达时禁用必失败的「启动」按钮并提示看门狗自愈中，桥恢复后下一拍自动恢复可点。
+
+**验收结果**：
+- 第 1 轮（隔离，不占显存）：桥单测 **22/22**、隔离集成 **22/22**（新增 A12 慢连接洪峰急停、B5 超时清理+立即重试 5 轮零误杀）、面板 Rust 单测 **3/3**、面板窗口与看门狗隔离实测 **5/5**（窗口 522ms 可见、杀桥后自动拉起新桥、二次双击单实例保持 1、token close 164ms 退出）、面板 HTML VM **8/8**（新增 P7/P8）、Node 纯逻辑自检 **225/225**。
+- 第 2 轮（真机端到端）：双击桌面 lnk 自动拉面板与桥；模型加载 running 且 contextSize 取实测值；非流式返回「1 + 1 = 2。」、SSE 87 帧正文「1 2 3」+[DONE]；杀桥后看门狗自动拉起新桥（19116）且**原引擎 PID 15368 不变继续 running**、`/api/status` 均值 **3ms**；停止 1.96s 后端口释放、basalt=0、显存回基线（最终 1586 MiB）；关面板 69ms 退出；Harness / WorkBuddy 配置文件 SHA-256 与基线一致。
+- ⚠ 环境如实说明：当前机器开着抖音（~1.4 GB）与加速器后台，可用物理内存约 6 GB，生产原 196,608 全量配置触发 Basalt 自身 `--ram-reserve-mib 2048` RAM guard（`RAM ran out loading, ~1000 MiB free`）保护性退出；真机推理验收在未改生产配置文件的临时降配参数（context 32768、ram-reserve 1024）下 23.5s 加载通过。关掉抖音等大内存软件后，生产原配置即可正常加载。
+
+## 0.17 2026-12-23 23:xx 启停/面板/桥审计系统修复（隔离 20/20 + 面板 6/6 + 真机 13/13）
+
+**原文件与二进制回滚备份**（各含 SHA-256 清单）：
+- `E:\local-model-bridge\_backup\pre-audit-fix-20261223-2245\`
+- `E:\WorkBuddy-Files\local-model-bridge-panel\_backup\pre-audit-fix-20261223-2245\`
+
+**修了哪些真问题（全部实测复现→修复→复测通过）**：
+- 生命周期（`rust-bridge/src/main.rs`）：不再把 `engine_pid` 只存内存导致桥重启后 start 重拉、stop 谎报已停；`op_lock` 串行化 spawn/stop + `gen` 代际在锁内复查根除孤儿竞态；stop 按 PID 树 + netstat 监听表 PID + `workerImage` 清理并用端点表/进程数外部验证；`/api/start` 纯内存毫秒受理（隔离均值 1.4ms）；`/api/status` 新增 `starting`/`lastError`/`endpoints.engine`。
+- 工具与配置契约：`tools.mode/keep/deny` 在分派点真过滤（未命中策略仍原字节转发 body；`json.rs` 补 UTF-16 代理对合并不丢 emoji）；`maxConcurrent`/`requestBodyLimitMb` 生效；实测上下文改读 Basalt `/health` 顶层 `max_context`，`contextDowngraded` 不再写死 false；503 `starting` 与 chunked `/health` 不再误判 `stopped`；`MetricsCache` 失败保留上次值且不跨锁发请求；日志启动轮转 + `/api/log` 尾部 seek 读取。
+- HTTP 与跨站安全（`http.rs`）：入站读写超时、header 32KB / body 上限 / 并发连接上限 96；请求/响应 chunked、Expect 先回 100 且上游剥 Expect、上游 1xx 跳过、流中途错误只关流不拼 502；白名单 Origin 校验（外部 Origin 一律 403，CORS 回显不返 `*`）；`types::Context` 保留 Io source 链。
+- 绑定与黑框：`binding.rs` 的 `where.exe`/`node` 与 `main.rs` 全部 `taskkill` 补 `CREATE_NO_WINDOW`；绑定动作互斥 + 30s 超时；优先找项目自带 `runtime/node/node.exe`。
+- 面板与唯一 HTML（桌面面板工程 + `desktop/index.html`）：
+  - **唯一 HTML** 是 `desktop/index.html`（桥 `/` 直接发它）；面板 `build.rs` 构建时复制进 `OUT_DIR` 内嵌，不再维护第二份 `panel.html`（仓库里 `src/panel.html` 只是构建源副本）。
+  - iframe 只在进入 running 时加载一次（不再每 30s 重载闪烁），URL 取 `endpoints.engine`；按钮态完全跟服务端 `starting/lastError`（启动失败下一拍立刻恢复可点，删掉 120s 假锁死）；绑定超时改 35s 匹配后端 30s；轮询断连不再误清进行中动作的 `busy`。
+  - 8798 端点改随机 token 路径 + `POST` 精确匹配 + 1.5s 读超时 + 按连接独立线程（上限 16）：网页 `<img>/close` 无效（404），半开慢连接下 minimize 实测从 **1507ms → 1ms**；token 落 `state/webview2-panel/panel-token.txt` 供第二实例 `/activate` 使用——最小化后再双击桌面快捷方式恢复原窗口（实测 IsIconic 1→0、进程数仍 1）。
+  - `ensure_bridge` PATH 拼真实当前 PATH（修掉字面 `%PATH%` 传给子进程环境块不展开的坑）；读端口改读 `prod.config.json`；去掉每次启动写 3+ 次的 `panel-border-diag.log`；`OpenPath` 改 `explorer.exe` 不经 `cmd /C start`。
+
+**验收数值（真机）**：
+- 隔离回归 `rust-bridge/tests/verify-api.mjs` **20/20**（含 8 轮 start 后立即 stop 连击零孤儿、桥重启后 start/stop 未跟踪进程树、Expect/chunked/流中途 RST/CSRF/工具与 emoji）；面板 VM `scripts/verify-panel-html.mjs` **6/6**；`cargo test` 桥 **20/20**、面板 **1/1**。
+- 真机：UI 启动到 running **24.7s**；`/health.contextSize` = 引擎 `max_context` = 196608；JSON/SSE 推理正文非空 + `[DONE]`；原 `scripts/smoke.mjs` **23/23**；运行跨 30s `iframe` 额外重载 **0 次**；只杀桥引擎存活 → 新桥上原窗口自动重连 → 外部 Origin stop 403 无效 → 点真实停止按钮 **0.36s** 后 basalt 0、8095 关闭、显存回基线（~1.58GB）；点真实 X 按钮 **139ms** 退出且关窗不停桥。验收完已恢复原状（桥与模型均未运行，Harness/WorkBuddy 绑定保持原值）。
+- 截图：`E:\WorkBuddy-Files\local-model-bridge-panel\logs\audit-fixed-{stopped,running,after-stop}.png`。
+
+**仍保留的边界**：`workerImage: basalt.exe` 补刀按镜像名清理（同机只跑一个 Basalt 实例假设不变）；`authToken` 依 `schema.mjs` 约定服务侧不校验 Bearer（只挡浏览器跨站 Origin）；分段续写/admission 裁剪/看门狗自动重启仍属 Node 桥未迁移功能。
 
 ## 0.16 2026-12-20 10:58 生产引擎参数 `--vram-reserve-mib` 700→448（提速 52-77%）
 
